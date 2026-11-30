@@ -25,10 +25,9 @@
   --font-mono: var(--font-inter), system-ui, sans-serif;
 }
 
-/* Phone tab bar: scrolls sideways without a visible scrollbar; the edges fade to hint at more items. */
+/* Phone tab bar: scrolls sideways without a visible scrollbar. */
 .tab-bar {
   scrollbar-width: none;
-  mask-image: linear-gradient(to right, transparent, #000 1rem, #000 calc(100% - 1rem), transparent);
 }
 .tab-bar::-webkit-scrollbar {
   display: none;
