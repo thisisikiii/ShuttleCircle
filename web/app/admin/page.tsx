@@ -6,9 +6,9 @@ import { InviteForm } from "@/components/invite";
 import { Ledger } from "@/components/ledger";
 import { PaymentsTab } from "@/components/payment-admin";
 import { Guard } from "@/components/shell";
-import { Alert, Button, Checkbox, Chip, DataTable, Empty, ErrorAlert, Input, Load, LoadMore, PageHeader, Select, Strip } from "@/components/ui";
+import { Alert, Button, Checkbox, Chip, DataTable, Dialog, Empty, ErrorAlert, Input, Load, LoadMore, PageHeader, Select } from "@/components/ui";
 import { api, fieldErrors, useAct, usePaged } from "@/lib/api";
-import { monthStart, rupiah, today } from "@/lib/format";
+import { fmtDate, fmtDateTime, monthStart, rupiah, today } from "@/lib/format";
 import { atLeast } from "@/lib/session";
 import { t } from "@/lib/strings";
 import type { Expense, ExpenseCategory, FinanceSummary, Member, Role, Settings, User } from "@/lib/types";
@@ -30,7 +30,7 @@ function Admin({ me }: { me: Member }) {
   return (
     <>
       <PageHeader title={t.admin.title} />
-      <div role="tablist" aria-label={t.admin.title} className="mb-6 flex w-fit max-w-full gap-1 overflow-x-auto rounded-full border border-border bg-surface p-1 shadow-sm">
+      <div role="tablist" aria-label={t.admin.title} className="mb-6 flex w-fit max-w-full flex-wrap gap-1 rounded-3xl border border-border bg-surface p-1 shadow-sm">
         {TABS.filter((k) => k !== "whatsapp" || isSuper).map((k) => (
           <button
             key={k}
@@ -73,6 +73,7 @@ function Finance({ isSuper }: { isSuper: boolean }) {
     () => setDraft({ ...draft, amount: "", note: "" }),
   );
   const remove = useAct((id: string) => api.del(`/expenses/${id}`));
+  const [detail, setDetail] = useState<{ kind: string; label: string } | null>(null);
   return (
     <>
       <div className="mb-4 grid max-w-[640px] grid-cols-2 gap-3">
@@ -81,23 +82,33 @@ function Finance({ isSuper }: { isSuper: boolean }) {
       </div>
       <Load q={summary}>
         {(s) => (
-          <Strip
-            className="grid-cols-2 lg:grid-cols-4"
-            items={[
-              { label: t.admin.cashIn, value: rupiah(s.cash_in_idr) },
-              { label: t.admin.feeIncome, value: rupiah(s.fee_income_idr) },
-              { label: t.admin.membershipIncome, value: rupiah(s.membership_income_idr) },
-              { label: t.admin.donations, value: rupiah(s.donation_idr) },
-              { label: t.admin.courtCost, value: rupiah(s.court_cost_idr) },
-              {
-                label: t.admin.otherExpenses,
-                value: rupiah(s.expenses.drinking_water + s.expenses.shuttlecock + s.expenses.other),
-              },
-              { label: t.admin.memberBalance, value: rupiah(s.member_balance_idr) },
-            ]}
-          />
+          <ul className="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-3">
+            {(
+              [
+                ["cash_in", t.admin.cashIn, s.cash_in_idr],
+                ["registration", t.admin.feeIncome, s.fee_income_idr],
+                ["membership", t.admin.membershipIncome, s.membership_income_idr],
+                ["donation", t.admin.donations, s.donation_idr],
+                ["court", t.admin.courtCost, s.court_cost_idr],
+                ["expenses", t.admin.otherExpenses, s.expenses.drinking_water + s.expenses.shuttlecock + s.expenses.other],
+              ] as const
+            ).map(([kind, label, value]) => (
+              <li key={kind}>
+                <button
+                  type="button"
+                  onClick={() => setDetail({ kind, label })}
+                  className="card block w-full cursor-pointer p-4 text-left transition hover:border-accent"
+                >
+                  <span className="label block">{label}</span>
+                  <span className="mono mt-1 block text-xl font-extrabold">{rupiah(value)}</span>
+                  <span className="caption text-muted">{t.admin.seeDetails} ›</span>
+                </button>
+              </li>
+            ))}
+          </ul>
         )}
       </Load>
+      {detail && <FinanceDetail kind={detail.kind} label={detail.label} range={range} onClose={() => setDetail(null)} />}
 
       <h2 className="mb-3">{t.admin.expenses}</h2>
       {isSuper && (
@@ -159,6 +170,54 @@ function Finance({ isSuper }: { isSuper: boolean }) {
         }
       </Load>
     </>
+  );
+}
+
+type DetailRow = { at: string; who: string | null; what: string; amount_idr: number; note: string | null };
+
+/** The transactions behind one finance block (AC-F10-06). */
+function FinanceDetail({ kind, label, range, onClose }: { kind: string; label: string; range: string; onClose: () => void }) {
+  const q = useQuery({
+    queryKey: ["finance-details", kind, range],
+    queryFn: () => api.get<DetailRow[]>(`/finance/details?kind=${kind}&${range}`).then((r) => r.data),
+  });
+  return (
+    <Dialog open onClose={onClose} title={label}>
+      <Load q={q}>
+        {(rows) =>
+          rows.length === 0 ? (
+            <Empty>{t.admin.detailsEmpty}</Empty>
+          ) : (
+            <>
+              <ul className="max-h-[60dvh] divide-y divide-border overflow-y-auto">
+                {rows.map((r, i) => (
+                  <li key={i} className="flex items-start justify-between gap-3 py-2.5">
+                    <div className="min-w-0">
+                      <p className="font-medium">{t.admin.categories[r.what as keyof typeof t.admin.categories] ?? r.what}</p>
+                      <p className="caption text-muted">
+                        {fmtDateTime(r.at)}
+                        {r.who && ` · ${r.who}`}
+                        {r.note && ` · ${r.note}`}
+                      </p>
+                    </div>
+                    <span className="mono shrink-0 font-semibold">{rupiah(r.amount_idr)}</span>
+                  </li>
+                ))}
+              </ul>
+              <p className="mt-3 flex justify-between border-t border-border pt-2 font-bold">
+                <span>{t.admin.total}</span>
+                <span className="mono">{rupiah(rows.reduce((a, r) => a + r.amount_idr, 0))}</span>
+              </p>
+            </>
+          )
+        }
+      </Load>
+      <div className="mt-4 flex justify-end">
+        <Button variant="tertiary" onClick={onClose}>
+          {t.manualPay.close}
+        </Button>
+      </div>
+    </Dialog>
   );
 }
 
@@ -233,9 +292,23 @@ function MemberPanel({ user, isSuper, isSelf }: { user: User; isSuper: boolean; 
   return (
     <section aria-label={user.full_name} className="border-t border-border pt-4 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-6">
       <h2 className="mb-1">{user.full_name}</h2>
-      <p className="mb-4 text-muted">
-        {user.email} · <span className="mono">{rupiah(user.wallet_balance_idr)}</span>
-      </p>
+      <dl className="mb-6 grid grid-cols-2 gap-2">
+        {[
+          [t.auth.email, <span key="e" className="break-all">{user.email}</span>],
+          [t.auth.whatsapp, user.whatsapp_number ?? "–"],
+          [t.admin.roleLabel, t.role[user.role]],
+          [t.admin.statusLabel, <Chip key="s" status={user.status} />],
+          [t.admin.emailVerified, user.email_verified ? t.admin.yes : t.admin.no],
+          [t.admin.joinedAt, fmtDate(user.created_at)],
+          [t.wallet.balance, <span key="b" className="mono">{rupiah(user.wallet_balance_idr)}</span>],
+          [t.admin.matchesConfirmed, <span key="m" className="mono">{user.matches_confirmed}</span>],
+        ].map(([label, value]) => (
+          <div key={String(label)} className="min-w-0 rounded-2xl bg-bg px-3 py-2">
+            <dt className="label">{label}</dt>
+            <dd className="mt-0.5 font-semibold">{value}</dd>
+          </div>
+        ))}
+      </dl>
 
       <form onSubmit={submit(() => post.mutate())} className="mb-6 space-y-3">
         {isSuper && (

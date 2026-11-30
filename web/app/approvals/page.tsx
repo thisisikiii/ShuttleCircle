@@ -64,7 +64,10 @@ function Approvals() {
                         }}
                         className="block min-h-11 w-full cursor-pointer rounded-2xl px-4 py-2.5 text-left transition hover:bg-primary/5 aria-[current]:bg-lime/25"
                       >
-                        <span className="block font-medium">{r.player.name}</span>
+                        <span className="block font-medium">
+                          {r.player.name}
+                          {r.over_capacity && <span className="caption font-bold text-danger"> · {t.match.overCapacity}</span>}
+                        </span>
                         <span className="caption block text-muted">
                           {r.match_title} · {fmtDateTime(r.match_starts_at)}
                         </span>
@@ -82,7 +85,10 @@ function Approvals() {
                   </Button>
                   <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
                     <h2>{selected.player.name}</h2>
-                    <Chip status={selected.status} />
+                    <span className="flex flex-wrap gap-2">
+                      {selected.over_capacity && <span className="caption font-bold text-danger">{t.match.overCapacity}</span>}
+                      <Chip status={selected.status} />
+                    </span>
                   </div>
                   <dl className="grid grid-cols-[7.5rem_minmax(0,1fr)] gap-x-4 gap-y-2">
                     <dt className="caption text-muted">{t.approvals.player}</dt>

@@ -50,6 +50,42 @@ pub async fn send(st: &AppState, number: &str, text: &str) -> Result<(), String>
     Err(if body["status"].is_string() { "WhatsApp belum terhubung" } else { "WhatsApp gagal mengirim" }.into())
 }
 
+/// The first `…@g.us` id anywhere in a WAHA reply (engines put it in different fields).
+fn group_id(v: &Value) -> Option<String> {
+    match v {
+        Value::String(s) if s.ends_with("@g.us") => Some(s.clone()),
+        Value::Array(a) => a.iter().find_map(group_id),
+        Value::Object(o) => o.values().find_map(group_id),
+        _ => None,
+    }
+}
+
+/// Creates a group with the linked number as its admin and one first member; returns the group id.
+pub async fn create_group(st: &AppState, name: &str, number: &str) -> Result<String, String> {
+    let chat = chat_id(number).ok_or("Nomor WhatsApp tidak valid")?;
+    // WhatsApp caps group subjects at 100 characters.
+    let name: String = name.chars().take(100).collect();
+    let (code, body) = call(st, Method::POST, &format!("/api/{SESSION}/groups"), Some(json!({"name": name, "participants": [{"id": chat}]}))).await?;
+    if code >= 300 {
+        tracing::warn!(code, %body, "whatsapp create group failed");
+        return Err("WhatsApp gagal membuat grup".into());
+    }
+    group_id(&body).ok_or_else(|| {
+        tracing::warn!(%body, "whatsapp create group: no group id in reply");
+        "Tidak ada id grup".to_string()
+    })
+}
+
+pub async fn add_to_group(st: &AppState, group: &str, number: &str) -> Result<(), String> {
+    let chat = chat_id(number).ok_or("Nomor WhatsApp tidak valid")?;
+    let (code, body) = call(st, Method::POST, &format!("/api/{SESSION}/groups/{group}/participants/add"), Some(json!({"participants": [{"id": chat}]}))).await?;
+    if code < 300 {
+        return Ok(());
+    }
+    tracing::warn!(code, %body, "whatsapp add to group failed");
+    Err("WhatsApp gagal menambah anggota grup".into())
+}
+
 fn down(e: String) -> AppError {
     tracing::warn!(error = %e, "whatsapp gateway unreachable");
     gateway_down()
@@ -103,5 +139,13 @@ mod tests {
         assert_eq!(chat_id("+65 9123 4567").as_deref(), Some("6591234567@c.us"));
         assert_eq!(chat_id("12345"), None);
         assert_eq!(chat_id("bukan nomor"), None);
+    }
+
+    #[test]
+    fn group_id_found_in_any_reply_shape() {
+        use serde_json::json;
+        assert_eq!(super::group_id(&json!({"gid": {"_serialized": "1203@g.us"}})).as_deref(), Some("1203@g.us"));
+        assert_eq!(super::group_id(&json!({"id": "99@g.us", "participants": [{"id": "62812@c.us"}]})).as_deref(), Some("99@g.us"));
+        assert_eq!(super::group_id(&json!({"id": "62812@c.us"})), None);
     }
 }

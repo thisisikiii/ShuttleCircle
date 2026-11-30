@@ -1,7 +1,9 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
+import Link from "next/link";
 import { useEffect, useState } from "react";
+import { PROOF_TYPES } from "@/components/proof";
 import { Alert, Button, Dialog, ErrorAlert, Input } from "@/components/ui";
 import { api, fetchBlob, useAct } from "@/lib/api";
 import { rupiah } from "@/lib/format";
@@ -31,9 +33,17 @@ export function PayDialog({
     : [];
   const [method, setMethod] = useState("");
   const [note, setNote] = useState("");
-  const claim = useAct(() =>
-    api.post("/payment-claims", { amount_idr: amount, method: method || methods[0], join_request_id: joinRequestId, note }),
-  );
+  const [proof, setProof] = useState<File | null>(null);
+  // DEC-030: the proof is required and goes with the claim in one request.
+  const claim = useAct(() => {
+    const form = new FormData();
+    form.append("amount_idr", String(amount));
+    form.append("method", method || methods[0]);
+    if (joinRequestId) form.append("join_request_id", joinRequestId);
+    form.append("note", note);
+    form.append("file", proof!);
+    return api.post("/payment-claims", form);
+  });
   const empty = i && methods.length === 0;
 
   return (
@@ -77,7 +87,12 @@ export function PayDialog({
       )}
 
       {claim.isSuccess ? (
-        <Alert tone="info">{p.claimed}</Alert>
+        <div className="mt-4 space-y-2">
+          <Alert tone="info">{p.claimed}</Alert>
+          <Link href="/payments" className="link">
+            {p.statusLink}
+          </Link>
+        </div>
       ) : (
         i &&
         !empty && (
@@ -110,8 +125,18 @@ export function PayDialog({
               </div>
             </fieldset>
             <Input label={p.note} value={note} maxLength={200} onChange={(e) => setNote(e.target.value)} />
+            <label className="block">
+              <span className="label mb-1 block">{p.proof}</span>
+              <input
+                type="file"
+                accept={PROOF_TYPES}
+                required
+                onChange={(e) => setProof(e.target.files?.[0] ?? null)}
+                className="block w-full text-sm file:mr-3 file:min-h-11 file:cursor-pointer file:rounded-full file:border-2 file:border-border file:bg-surface file:px-4 file:font-bold"
+              />
+            </label>
             {claim.isError && <ErrorAlert error={claim.error} />}
-            <Button type="submit" variant="primary" className="w-full" disabled={claim.isPending}>
+            <Button type="submit" variant="primary" className="w-full" disabled={claim.isPending || !proof}>
               {p.claim}
             </Button>
           </form>

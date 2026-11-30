@@ -22,7 +22,7 @@ pub const REQ_JSON: &str = "jsonb_build_object('id', j.id, 'match_id', j.match_i
         'name', coalesce(u.full_name, j.guest_nickname), 'user_id', j.user_id), \
     'status', j.status, 'payment_method', j.payment_method, 'hold_expires_at', j.hold_expires_at, \
     'conversion_required', (j.status = 'awaiting_payment' AND j.user_id IS NULL), \
-    'games_played', j.games_played, 'note', j.note, 'created_at', j.created_at) \
+    'games_played', j.games_played, 'note', j.note, 'over_capacity', j.over_capacity, 'created_at', j.created_at) \
     FROM join_requests j JOIN matches m ON m.id = j.match_id LEFT JOIN users u ON u.id = j.user_id";
 
 const OPEN: &str = "('pending','awaiting_payment','confirmed')";
@@ -59,39 +59,38 @@ pub struct NoteIn {
     note: Option<String>,
 }
 
-pub async fn create(State(st): State<AppState>, who: Ident, Path(match_id): Path<Uuid>, Json(b): Json<NoteIn>) -> R<(StatusCode, Json<Value>)> {
+/// Members only (DEC-027: no guest requests). A request on a full match is marked over capacity and
+/// goes to the admins, who may add a seat for it (FR-24).
+pub async fn create(State(st): State<AppState>, m: Member, Path(match_id): Path<Uuid>, Json(b): Json<NoteIn>) -> R<(StatusCode, Json<Value>)> {
     let mut tx = st.db.begin().await?;
-    let open: bool = sqlx::query_scalar("SELECT cancelled_at IS NULL AND starts_at > now() FROM matches WHERE id = $1").bind(match_id).fetch_one(&mut *tx).await?;
+    let (open, full, title): (bool, bool, String) = sqlx::query_as(
+        "SELECT cancelled_at IS NULL AND starts_at > now(),            (SELECT count(*) FROM join_requests s WHERE s.match_id = m.id AND s.status = 'confirmed') >= m.capacity, title          FROM matches m WHERE id = $1",
+    )
+    .bind(match_id)
+    .fetch_one(&mut *tx)
+    .await?;
     if !open {
         return Err(e409("MATCH_NOT_OPEN", "Pertandingan sudah tidak menerima permintaan"));
     }
-    let (user, sid) = who.keys();
-    let nickname = match &who {
-        Ident::Guest { nickname, .. } => Some(nickname.as_str()),
-        Ident::Member(_) => None,
-    };
-    if let Some(sid) = sid {
-        let n: i64 = sqlx::query_scalar(&format!("SELECT count(*) FROM join_requests WHERE guest_sid = $1 AND user_id IS NULL AND status IN {OPEN}"))
-            .bind(sid)
-            .fetch_one(&mut *tx)
-            .await?;
-        if n >= 3 {
-            return Err(e409("GUEST_LIMIT", "Tamu maksimal 3 permintaan aktif. Buat akun untuk lebih banyak."));
-        }
-    }
     let note = b.note.as_deref().map(str::trim).filter(|s| !s.is_empty());
-    let id: Uuid = sqlx::query_scalar("INSERT INTO join_requests(match_id, user_id, guest_sid, guest_nickname, note) VALUES ($1, $2, $3, $4, $5) RETURNING id")
+    let id: Uuid = sqlx::query_scalar("INSERT INTO join_requests(match_id, user_id, note, over_capacity) VALUES ($1, $2, $3, $4) RETURNING id")
         .bind(match_id)
-        .bind(user)
-        .bind(sid)
-        .bind(nickname)
+        .bind(m.id)
         .bind(note)
+        .bind(full)
         .fetch_one(&mut *tx)
         .await
         .map_err(|e| match &e {
             sqlx::Error::Database(d) if d.is_unique_violation() => e409("DUPLICATE_REQUEST", "Kamu sudah punya permintaan untuk pertandingan ini"),
             _ => e.into(),
         })?;
+    if full {
+        let name: String = sqlx::query_scalar("SELECT full_name FROM users WHERE id = $1").bind(m.id).fetch_one(&mut *tx).await?;
+        let admins: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM users WHERE role IN ('admin','superadmin') AND status = 'active'").fetch_all(&mut *tx).await?;
+        for a in admins {
+            notify(&mut *tx, a, "over_capacity_request", "Permintaan di pertandingan penuh", &format!("{name} masih mau ikut {title} yang sudah penuh. Setujui di halaman pertandingan untuk menambah 1 kursi.")).await?;
+        }
+    }
     let v = one(&mut *tx, id).await?;
     tx.commit().await?;
     Ok((StatusCode::CREATED, ok(v)))
@@ -160,14 +159,17 @@ pub async fn approve(State(st): State<AppState>, m: Member, Path(id): Path<Uuid>
     if !open {
         return Err(e409("MATCH_NOT_OPEN", "Pertandingan sudah dimulai atau dibatalkan"));
     }
-    let taken: i64 = sqlx::query_scalar("SELECT count(*) FROM join_requests WHERE match_id = $1 AND status IN ('awaiting_payment','confirmed')")
+    let taken: i64 = sqlx::query_scalar("SELECT count(*) FROM join_requests WHERE match_id = $1 AND status = 'confirmed'")
         .bind(match_id)
         .fetch_one(&mut *tx)
         .await?;
-    if taken >= capacity as i64 {
-        return Err(e409("MATCH_FULL", "Kursi sudah penuh"));
+    // FR-24, DEC-029: on a full match only an admin approves. The seat is added when the player pays
+    // (settlement or Tandai lunas), so an unpaid approval does not open a seat for someone else.
+    if taken >= capacity as i64 && m.role < Role::Admin {
+        return Err(e403("ADMIN_ONLY", "Pertandingan sudah penuh; hanya admin yang bisa menyetujui dan menambah kursi"));
     }
-    // DEC-002 / DEC-009: the 30-minute hold starts now, for members and guests alike.
+    // DEC-002 / DEC-009: the 30-minute payment window starts now. Since DEC-028 it holds no seat; the seat is
+    // counted when the payment is confirmed, and a full match then gets one more seat.
     // Re-approving an expired request can collide with a newer open request: the unique index turns that into 409.
     sqlx::query("UPDATE join_requests SET status = 'awaiting_payment', hold_expires_at = now() + interval '30 minutes', decided_by = $2, updated_at = now() WHERE id = $1")
         .bind(id)
@@ -191,8 +193,8 @@ pub async fn mark_paid(State(st): State<AppState>, m: Member, Path(id): Path<Uui
     let mut tx = st.db.begin().await?;
     let match_id: Uuid = sqlx::query_scalar("SELECT match_id FROM join_requests WHERE id = $1").bind(id).fetch_one(&mut *tx).await?;
     // Same lock order as approve: match, then request.
-    let (capacity, open, title, price): (i32, bool, String, i64) =
-        sqlx::query_as("SELECT capacity, cancelled_at IS NULL AND starts_at > now(), title, price_idr FROM matches WHERE id = $1 FOR UPDATE")
+    let (open, title, price): (bool, String, i64) =
+        sqlx::query_as("SELECT cancelled_at IS NULL AND starts_at > now(), title, price_idr FROM matches WHERE id = $1 FOR UPDATE")
             .bind(match_id)
             .fetch_one(&mut *tx)
             .await?;
@@ -200,21 +202,13 @@ pub async fn mark_paid(State(st): State<AppState>, m: Member, Path(id): Path<Uui
         sqlx::query_as("SELECT status::text, user_id FROM join_requests WHERE id = $1 FOR UPDATE").bind(id).fetch_one(&mut *tx).await?;
     match status.as_str() {
         "awaiting_payment" => {}
-        // An expired hold gave its seat back: take it again only if the match still has room.
-        "expired" => {
-            if !open {
-                return Err(e409("MATCH_NOT_OPEN", "Pertandingan sudah dimulai atau dibatalkan"));
-            }
-            let taken: i64 = sqlx::query_scalar("SELECT count(*) FROM join_requests WHERE match_id = $1 AND status IN ('awaiting_payment','confirmed')")
-                .bind(match_id)
-                .fetch_one(&mut *tx)
-                .await?;
-            if taken >= capacity as i64 {
-                return Err(e409("MATCH_FULL", "Kursi sudah penuh"));
-            }
-        }
+        "expired" if !open => return Err(e409("MATCH_NOT_OPEN", "Pertandingan sudah dimulai atau dibatalkan")),
+        "expired" => {}
         _ => return Err(e409("ALREADY_PROCESSED", "Permintaan sudah diproses")),
     }
+    // DEC-028: paid means in; a full match gets one more seat.
+    settle::seat_lock(&mut *tx, match_id).await?;
+    settle::make_room(&mut *tx, match_id).await?;
     sqlx::query(
         "UPDATE join_requests SET status = 'confirmed', payment_method = 'cash', paid_idr = $2, paid_at = now(), hold_expires_at = NULL, \
            decided_by = $3, updated_at = now() WHERE id = $1",
@@ -286,7 +280,7 @@ pub async fn pay(State(st): State<AppState>, who: Ident, Path(id): Path<Uuid>) -
     let (status, price, hold) = own(&mut *tx, id, &who).await?;
     let user = match &who {
         Ident::Member(m) => m.id,
-        Ident::Guest { .. } => return Err(e403("CONVERSION_REQUIRED", "Buat akun dulu untuk membayar")),
+        Ident::Guest { .. } | Ident::Anon => return Err(e403("CONVERSION_REQUIRED", "Buat akun dulu untuk membayar")),
     };
     let hold = hold.filter(|h| status == "awaiting_payment" && *h > Utc::now()).ok_or_else(|| e409("HOLD_EXPIRED", "Waktu pembayaran sudah habis"))?;
     // The wallet may have been credited since approval.

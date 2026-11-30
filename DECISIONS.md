@@ -6,25 +6,25 @@ This document records the selected answers and supplied text. `Answered` means a
 
 ## DEC-001 — How should guest participants be handled beyond the cookie-based nickname session?
 
-**Status:** Answered
+**Status:** Answered. Superseded by DEC-027 (2026-11-30).
 
 **User answer:** Prompt to convert to member: After a guest joins a match, prompt them to create an account so their history and payments persist.
 
 ## DEC-002 — When a member's join request is approved, what is the payment timing and confirmation model?
 
-**Status:** Answered
+**Status:** Answered. Changed by DEC-028 (2026-11-30): the 30-minute window no longer holds a seat.
 
 **User answer:** Auto deduct from wallet is the first logic, if no wallet or the balance isn't sufficient, it will have a pay before confirm QR, the seat is held for 30 minutes until the payments confirm, if not then the registration will be taken down or cancelled
 
 ## DEC-003 — When a 30-minute QR seat hold expires unpaid, what should happen to the freed seat?
 
-**Status:** Answered
+**Status:** Answered. Changed by DEC-028 (2026-11-30): the 30-minute window no longer holds a seat.
 
 **User answer:** Auto-cancel, no auto-promotion: Request is cancelled and member notified; host manually approves the next request.
 
 ## DEC-004 — How do guests (cookie-only nickname) pay for a match after the host approves them?
 
-**Status:** Answered
+**Status:** Answered. Superseded by DEC-027 (2026-11-30).
 
 **User answer:** Guests must convert to member to pay: Guest can only complete payment by creating an account first.
 
@@ -54,7 +54,7 @@ This document records the selected answers and supplied text. `Answered` means a
 
 ## DEC-008 — Guest cookie lifetime and linkage
 
-**Status:** Proposed default
+**Status:** Proposed default. Superseded by DEC-027 (2026-11-30).
 
 **Default:** The guest cookie is persistent for 30 days (not browser-session bound). Each guest join request stores the cookie's `sid`, and conversion links requests by that `sid`.
 
@@ -203,6 +203,50 @@ This document records the selected answers and supplied text. `Answered` means a
 **Default:** Players sometimes pay cash or transfer without tapping **Saya sudah bayar**, and guests have no wallet, so the claim and manual-credit paths cannot settle them. An admin (not a host, because money is involved) confirms the request directly with **Tandai lunas** on the match page, after a confirmation dialog. The seat is recorded as `cash` at the match price with no ledger entry, so wallet balances and the ledger check stay untouched; the finance dashboard adds these seats to cash in and match fees. An expired hold can be marked only while the match is open and has room.
 
 **Not included:** a different amount than the match price, undoing a mark, marking from the Approvals page. If a match with such a seat is cancelled, a member is refunded to the wallet as for any paid seat; a guest is not refunded in the app.
+
+## DEC-027 — Calendar first, members only
+
+**Status:** Requested by the owner on 2026-11-30. Replaces DEC-001, DEC-004 and DEC-008.
+
+**Default:** The home page opens straight on the match calendar. Anyone can read the calendar and match pages without signing in. Asking to join needs a member account; the join box sends a signed-out visitor to register (or sign in) and back to the match. The guest nickname sign-in (`POST /auth/guest`) is gone. Migration 0009 cancels guest requests that were still pending or awaiting payment. A guest seat that was already confirmed (paid) is kept, so nobody loses a seat they paid for. An old guest cookie still works for reading and cancelling its own requests, and its requests still move to the account at sign-in.
+
+**Why:** The owner wants every player reachable for notifications and match reminders, which needs an account with an email and WhatsApp number.
+
+## DEC-028 — A seat counts only once paid
+
+**Status:** Requested by the owner on 2026-11-30. Changes DEC-002 and DEC-003.
+
+**Default:** `seats_taken` counts confirmed requests only. Approval still opens a 30-minute payment window, but the window holds no seat, so a host can approve more players than seats. Every approved player who pays gets in: when a payment is confirmed (wallet, claim, membership, reward or **Tandai lunas**) and the match is already full, its capacity goes up by one. Confirmations of one match are serialised with a transaction-scoped advisory lock, taken after the request row lock so it cannot deadlock with approval.
+
+**Not included:** a cap on how far a match may grow; the host or admin sees the count rise on the match page.
+
+## DEC-029 — Request to join a full match
+
+**Status:** Requested by the owner on 2026-11-30 (FR-24).
+
+**Default:** On a full match the join button reads **Masih mau join? Request ke admin**. The request is stored with `over_capacity = true` and every admin is notified. While the match is full only an admin can approve a request (a host gets `403 ADMIN_ONLY`). The capacity goes up by one when that player's seat is confirmed: at once if the seat is free, covered by membership, a reward or the wallet, otherwise when the payment is confirmed (DEC-028). Raising it only at payment stops an unpaid approval from opening a seat that someone else then takes.
+
+## DEC-030 — Payment proof is required
+
+**Status:** Requested by the owner on 2026-11-30. Replaces the "Not included: proof-of-payment upload" line of DEC-024.
+
+**Default:** **Saya sudah bayar** sends the claim and the proof in one multipart request; the API refuses a claim without an image (JPEG, PNG or WebP by content, at most 5 MB). The file is stored in the media volume and only the owner and admins can open it. Every admin and superadmin gets the claim as a notification, which goes out in the app, by email and by WhatsApp (when their profile has a number). While the claim is pending, the owner can replace the proof on **Status bayar**. The new page `/payments` lists the member's claims with their status; admins can switch it to everyone's claims.
+
+## DEC-031 — WhatsApp group per match
+
+**Status:** Requested by the owner on 2026-11-30 (FR-25).
+
+**Default:** The background worker creates one WhatsApp group per match through WAHA, named after the match title, with the linked club number as its admin. A player is added once their seat is confirmed (payment confirmed by an admin or settled from the wallet), and only if their profile has a WhatsApp number. The worker adds at most 3 players per 30-second tick, tries each player at most 3 times, and skips matches that have ended or were cancelled.
+
+**Risk:** this is the same unofficial gateway as DEC-011. Creating groups and adding numbers that never messaged the club number is the pattern WhatsApp bans for. The low rate limits reduce the risk but do not remove it.
+
+**Not included:** removing a player who cancels, renaming the group when the match title changes, deleting groups (WAHA NOWEB cannot delete).
+
+## DEC-032 — Finance blocks and their details
+
+**Status:** Requested by the owner on 2026-11-30.
+
+**Default:** Admin > Keuangan shows six blocks for the date range: **Kas masuk** (all money received: top-ups, confirmed payment claims and admin credits, seats marked paid in cash), **Registrasi pertandingan** (paid match seats minus refunds, including cash seats), **Keanggotaan**, **Donasi**, **Sewa lapangan** (rent per hour × hours of each match played in the range) and **Pengeluaran lain**. "Total saldo anggota" is no longer on that screen; it stays on the Wallet dashboard. Tapping a block opens the transactions behind it (`GET /finance/details?kind=`), with a total that matches the block.
 
 ---
 

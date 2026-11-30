@@ -108,7 +108,7 @@ function Detail({ m }: { m: MatchDetail }) {
           <Row label={t.match.shuttlecock}>{m.shuttlecock_provided ? t.match.provided : t.match.bringOwn}</Row>
           {m.equipment_notes && <Row label={t.match.equipmentNotes}>{m.equipment_notes}</Row>}
           <Row label={t.match.host}>{m.host.full_name}</Row>
-          {m.court_cost_per_hour_idr !== undefined && (
+          {m.court_cost_per_hour_idr != null && (
             <Row label={t.match.courtCost}>
               <span className="mono">{rupiah(m.court_cost_per_hour_idr)}</span>
             </Row>
@@ -149,6 +149,7 @@ function Detail({ m }: { m: MatchDetail }) {
 }
 
 function JoinBox({ m }: { m: MatchDetail }) {
+  const me = useMe();
   const [note, setNote] = useState("");
   const join = useAct(() => api.post(`/matches/${m.id}/join-requests`, note.trim() ? { note: note.trim() } : {}));
 
@@ -169,6 +170,25 @@ function JoinBox({ m }: { m: MatchDetail }) {
     );
   }
   if (m.status !== "scheduled") return <p className="text-muted">{t.match.closed}</p>;
+  const full = m.seats_taken >= m.capacity;
+  // DEC-027: joining needs an account; signed-out visitors go to register and come back here.
+  if (me.kind !== "member") {
+    const next = encodeURIComponent(`/matches/${m.id}`);
+    return (
+      <>
+        <h3>{t.match.joinTitle}</h3>
+        <p className="my-3 text-muted">{t.match.signInToJoin}</p>
+        <div className="flex flex-wrap gap-2">
+          <Link href={`/register?next=${next}`} className={buttonClass("primary")}>
+            {t.auth.register}
+          </Link>
+          <Link href={`/login?next=${next}`} className={buttonClass()}>
+            {t.auth.login}
+          </Link>
+        </div>
+      </>
+    );
+  }
   return (
     <form
       className="space-y-4"
@@ -178,11 +198,11 @@ function JoinBox({ m }: { m: MatchDetail }) {
       }}
     >
       <h3>{t.match.joinTitle}</h3>
-      {m.seats_taken >= m.capacity && <p className="text-muted">{t.match.fullNote}</p>}
+      {full && <p className="text-muted">{t.match.fullNote}</p>}
       <Input label={t.match.note} value={note} onChange={(e) => setNote(e.target.value)} maxLength={200} />
       {join.isError && <ErrorAlert error={join.error} />}
       <Button type="submit" variant="primary" className="w-full" disabled={join.isPending}>
-        {t.match.join}
+        {full ? t.match.joinFull : t.match.join}
       </Button>
     </form>
   );
@@ -283,6 +303,7 @@ function Requests({ requests, admin }: { requests: JoinRequest[]; admin: boolean
               <p className="font-medium">
                 {r.player.name}
                 {r.player.kind === "guest" && <span className="caption text-muted"> · {t.common.guest}</span>}
+                {r.over_capacity && <span className="caption font-bold text-danger"> · {t.match.overCapacity}</span>}
               </p>
               <p className="caption text-muted">
                 {fmtDateTime(r.created_at)}

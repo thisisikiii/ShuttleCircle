@@ -40,3 +40,7 @@ The `.env` there sets `COMPOSE_PROJECT_NAME=scdev`, `COMPOSE_FILE=compose.yaml:s
 and an empty `MIDTRANS_SERVER_KEY` (payment is manual).
 
 Payment details: `sh seed_payment.sh payment.local.json payment-qris.local.webp` loads them from the ignored local files (template `../payment.example.json`); Admin > Pembayaran edits them.
+
+## Building the API on ikiiibox (since 2026-11-30)
+
+The root disk (16 GB) is too small for `cargo build` inside `docker compose build api`: the compile fills it to 100% and can stop the databases. Build the binary with its target directory on the `/data` disk instead: `~/build-cache/build.sh` (copy of `deploy/sandbox/build-api.sh`) runs `cargo test` and `cargo build --release` in a `rust:1-bookworm` container with the registry and target dir under `~/build-cache`, then packs the binary into the `scdev-api` image with `~/build-cache/Dockerfile` (copy of `deploy/sandbox/api-prebuilt.Dockerfile`, same runtime layers as `api/Dockerfile`). Remove the `rust:1-bookworm` image afterwards (`docker rmi rust:1-bookworm`, about 1.5 GB on the root disk). For production, tag the same image: `docker tag scdev-api shuttlecircle-api`.

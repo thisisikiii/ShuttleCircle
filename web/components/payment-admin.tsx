@@ -3,6 +3,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Qris } from "@/components/pay-dialog";
+import { ProofButton } from "@/components/proof";
 import { Button, Empty, ErrorAlert, Input, Load, buttonClass } from "@/components/ui";
 import { api, fieldErrors, useAct } from "@/lib/api";
 import { fmtDateTime, rupiah } from "@/lib/format";
@@ -41,7 +42,8 @@ export function PaymentsTab({ isSuper }: { isSuper: boolean }) {
                       {c.note && ` · ${c.note}`}
                     </p>
                   </div>
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {c.has_proof ? <ProofButton claim={c} /> : <span className="caption text-muted">{p.noProof}</span>}
                     <Button variant="primary" disabled={act.isPending} onClick={() => act.mutate({ id: c.id, action: "confirm" })}>
                       {p.confirm}
                     </Button>

@@ -57,10 +57,12 @@ A Tokio task inside the `api` process, ticking every 30 seconds. Each job is a s
 
 | Job | Action |
 |:---|:---|
-| Expire holds | `awaiting_payment` past `hold_expires_at` → `expired`, write notification (DEC-003) |
+| Expire holds | `awaiting_payment` past `hold_expires_at` → `expired`, write notification (DEC-003). Since DEC-028 the window holds no seat, so nothing is freed |
 | Close requests of started matches | `pending` / `awaiting_payment` on a match that started → `cancelled` |
 | Rewards | For ended, non-cancelled matches with `rewards_processed_at` null: issue rewards (AC-F8-01), then stamp the match |
 | Email outbox | Send due `notifications` rows; on failure increase `email_attempts` and push `email_next_at` back (1, 5, 30, 120 min), stop after 5 |
+| WhatsApp outbox | WhatsApp copy of recent notifications for members with a number, at most 5 per tick |
+| WhatsApp groups | Create the match group with the first confirmed player and add each later one, at most 3 per tick and 3 tries each (DEC-031) |
 | Housekeeping (hourly) | Delete expired refresh and email tokens; mark stale `pending` payments `expired` |
 
 ## 5. Security

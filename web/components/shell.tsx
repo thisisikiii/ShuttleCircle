@@ -4,13 +4,14 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useState, type ReactNode } from "react";
-import { api, useAct } from "@/lib/api";
 import { MeContext, atLeast, useMe, useMeQuery } from "@/lib/session";
 import { t } from "@/lib/strings";
 import type { Me, Member, Role } from "@/lib/types";
-import { Button, Empty, ErrorAlert, Input, SkeletonRows, buttonClass } from "./ui";
+import { Empty, ErrorAlert, SkeletonRows, buttonClass } from "./ui";
 
 const AUTH_ROUTES = ["/login", "/register", "/forgot", "/reset", "/verify"];
+/** Signed out: no account and no (legacy) guest cookie. */
+const ANON: Me = { kind: "guest", nickname: "" };
 
 export function App({ children }: { children: ReactNode }) {
   // Polling (ARCHITECTURE.md §3): 30 s by default, paused while the tab is hidden.
@@ -62,7 +63,7 @@ function Gateway({ children }: { children: ReactNode }) {
   const tabs = [
     { href: "/login", label: t.auth.login, on: pathname === "/login" },
     { href: "/register", label: t.auth.register, on: pathname === "/register" },
-    { href: "/", label: t.common.guest, on: !AUTH_ROUTES.includes(pathname) },
+    { href: "/", label: t.guest.enter, on: !AUTH_ROUTES.includes(pathname) },
   ];
   return (
     <div className="on-dark relative flex min-h-dvh flex-col overflow-hidden bg-linear-to-br from-emerald-950 via-slate-950 to-emerald-950">
@@ -148,53 +149,11 @@ function Session({ children }: { children: ReactNode }) {
       </Centered>
     );
   }
-  if (q.data === null) return <NicknamePrompt />;
+  // DEC-027: signed-out visitors go straight to the calendar; joining asks them to register.
   return (
-    <MeContext value={q.data}>
+    <MeContext value={q.data ?? ANON}>
       <Layout>{children}</Layout>
     </MeContext>
-  );
-}
-
-function NicknamePrompt() {
-  const [nickname, setNickname] = useState("");
-  const enter = useAct(() => api.post("/auth/guest", { nickname: nickname.trim() }));
-  return (
-    <Gateway>
-      <h1 className="mb-2">{t.guest.title}</h1>
-      <p className="mb-6 text-muted">{t.guest.intro}</p>
-      <form
-        className="space-y-4"
-        onSubmit={(e) => {
-          e.preventDefault();
-          enter.mutate();
-        }}
-      >
-        <Input
-          label={t.guest.nickname}
-          value={nickname}
-          onChange={(e) => setNickname(e.target.value)}
-          required
-          minLength={2}
-          maxLength={30}
-          autoComplete="nickname"
-        />
-        {enter.isError && <ErrorAlert error={enter.error} />}
-        <Button type="submit" variant="primary" className="w-full" disabled={enter.isPending}>
-          {t.guest.enter}
-        </Button>
-      </form>
-      <p className="mt-6 border-t border-border pt-4 text-muted">
-        {t.guest.haveAccount}{" "}
-        <Link href="/login" className="link">
-          {t.auth.login}
-        </Link>{" "}
-        {t.common.or}{" "}
-        <Link href="/register" className="link">
-          {t.auth.register}
-        </Link>
-      </p>
-    </Gateway>
   );
 }
 
@@ -204,6 +163,7 @@ const icons = {
   requests: "M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01",
   approvals: "M9 12l2 2 4-4M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z",
   wallet: "M3 7a2 2 0 0 1 2-2h13v4M3 7v10a2 2 0 0 0 2 2h15V9H5a2 2 0 0 1-2-2zM16 14h.01",
+  payments: "M9 14l2 2 4-4M7 3h10a1 1 0 0 1 1 1v17l-3-2-3 2-3-2-3 2V4a1 1 0 0 1 1-1z",
   history: "M12 7v5l3 2M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z",
   notifications: "M6 16v-5a6 6 0 1 1 12 0v5l2 2H4l2-2zM10 21a2 2 0 0 0 4 0",
   admin: "M4 20V10M10 20V4M16 20v-7M21 20H3",
@@ -212,7 +172,9 @@ const icons = {
 
 type NavItem = { href: string; label: string; icon: string; tab: boolean; badge?: number };
 
-/** Role-scoped navigation (DESIGN.md §10). `tab` marks what fits the phone tab bar; the rest sits under the profile. */
+const MENU_ICON = "M4 6h16M4 12h16M4 18h16";
+
+/** Role-scoped navigation (DESIGN.md §10). `tab` marks what fits the phone tab bar; every item is also in the phone menu. */
 export function navItems(me: Me): NavItem[] {
   const member = me.kind === "member";
   const approver = atLeast(me, "host");
@@ -225,11 +187,13 @@ export function navItems(me: Me): NavItem[] {
   });
   return [
     item("calendar", "/", true),
-    item("requests", "/requests", true),
+    // a legacy guest cookie (before DEC-027) can still see its own requests
+    ...(member || me.nickname ? [item("requests", "/requests", true)] : []),
     ...(approver ? [item("approvals", "/approvals", true)] : []),
     ...(member
       ? [
           item("wallet", "/wallet", true),
+          item("payments", "/payments", false),
           item("history", "/history", !approver),
           item("notifications", "/notifications", false, me.unread_notifications),
         ]
@@ -267,6 +231,7 @@ function Layout({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const items = navItems(me);
   const bell = items.find((i) => i.href === "/notifications");
+  const [menuOpen, setMenuOpen] = useState(false);
   const current = (href: string) =>
     (href === "/" ? pathname === "/" || pathname.startsWith("/matches") : pathname.startsWith(href))
       ? ("page" as const)
@@ -295,12 +260,44 @@ function Layout({ children }: { children: ReactNode }) {
               </Link>
             ))}
           </nav>
-          {bell && (
-            <Link href={bell.href} aria-label={bell.label} className="flex size-11 items-center justify-center md:hidden">
-              <NavIcon item={bell} />
-            </Link>
-          )}
+          <div className="flex items-center md:hidden">
+            {bell && (
+              <Link href={bell.href} aria-label={bell.label} className="flex size-11 items-center justify-center">
+                <NavIcon item={bell} />
+              </Link>
+            )}
+            <button
+              type="button"
+              aria-expanded={menuOpen}
+              aria-controls="phone-menu"
+              aria-label={menuOpen ? t.nav.closeMenu : t.nav.menu}
+              onClick={() => setMenuOpen(!menuOpen)}
+              className="flex size-11 cursor-pointer items-center justify-center"
+            >
+              <NavIcon item={{ href: "", label: "", tab: false, icon: menuOpen ? "M6 6l12 12M18 6L6 18" : MENU_ICON }} />
+            </button>
+          </div>
         </div>
+        {/* Phone menu: every page, so nothing is out of reach when the tab bar is full (admin, notifications, payments). */}
+        {menuOpen && (
+          <nav id="phone-menu" aria-label={t.nav.menu} className="max-h-[calc(100dvh-4rem)] overflow-y-auto border-t border-white/10 px-4 pb-4 md:hidden">
+            <ul className="grid grid-cols-2 gap-2 pt-3">
+              {items.map((i) => (
+                <li key={i.href}>
+                  <Link
+                    href={i.href}
+                    aria-current={current(i.href)}
+                    onClick={() => setMenuOpen(false)}
+                    className="flex min-h-12 items-center gap-3 rounded-2xl bg-white/5 px-3 text-sm font-semibold text-slate-200 aria-[current]:bg-lime aria-[current]:text-slate-950"
+                  >
+                    <NavIcon item={i} />
+                    <span className="min-w-0 truncate">{i.label}</span>
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </nav>
+        )}
       </header>
 
       <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 max-md:pb-24 sm:px-6 lg:px-8">{children}</main>

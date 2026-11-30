@@ -15,24 +15,25 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
-/// Match object of API.md §3.2. Binds: $1 viewer user id, $2 viewer guest sid, $3 viewer is host or above.
+/// Match object of API.md §3.2. Binds: $1 viewer user id, $2 viewer guest sid, $3 viewer is admin or above.
 /// Status is computed from the server clock, never stored (AC-F2-03).
-const MATCH_JSON: &str = "jsonb_build_object('id', m.id, 'title', m.title, 'starts_at', m.starts_at, 'duration_hours', m.duration_hours, \
+/// Court rent is left out entirely (not null) unless the viewer is an admin or the match's host (DEC-027).
+const MATCH_JSON: &str = "(jsonb_build_object('id', m.id, 'title', m.title, 'starts_at', m.starts_at, 'duration_hours', m.duration_hours, \
     'location_name', m.location_name, 'location_maps_url', m.location_maps_url, 'capacity', m.capacity, \
-    'seats_taken', (SELECT count(*) FROM join_requests s WHERE s.match_id = m.id AND s.status IN ('awaiting_payment','confirmed')), \
+    'seats_taken', (SELECT count(*) FROM join_requests s WHERE s.match_id = m.id AND s.status = 'confirmed'), \
     'match_type', m.match_type, 'racket_provided', m.racket_provided, 'shuttlecock_provided', m.shuttlecock_provided, \
     'equipment_notes', m.equipment_notes, 'price_idr', m.price_idr, \
-    'court_cost_per_hour_idr', CASE WHEN $3 THEN m.court_cost_per_hour_idr END, \
+    'court_cost_per_hour_idr', m.court_cost_per_hour_idr, \
     'status', CASE WHEN m.cancelled_at IS NOT NULL THEN 'cancelled' WHEN now() < m.starts_at THEN 'scheduled' \
         WHEN now() < m.starts_at + make_interval(hours => m.duration_hours) THEN 'ongoing' ELSE 'completed' END, \
     'host', jsonb_build_object('id', h.id, 'full_name', h.full_name), \
     'my_request', (SELECT jsonb_build_object('id', r.id, 'status', r.status, 'hold_expires_at', r.hold_expires_at) FROM join_requests r \
-        WHERE r.match_id = m.id AND (r.user_id = $1 OR (r.user_id IS NULL AND r.guest_sid = $2)) ORDER BY r.created_at DESC LIMIT 1))";
+        WHERE r.match_id = m.id AND (r.user_id = $1 OR (r.user_id IS NULL AND r.guest_sid = $2)) ORDER BY r.created_at DESC LIMIT 1))     - CASE WHEN $3 OR m.host_id = $1 THEN '' ELSE 'court_cost_per_hour_idr' END)";
 
 const ENDED: &str = "m.starts_at + make_interval(hours => m.duration_hours) <= now()";
 
-fn staff(who: &Ident) -> bool {
-    matches!(who, Ident::Member(m) if m.role >= Role::Host)
+fn admin(who: &Ident) -> bool {
+    matches!(who, Ident::Member(m) if m.role >= Role::Admin)
 }
 
 #[derive(Deserialize)]
@@ -52,7 +53,7 @@ pub async fn list(State(st): State<AppState>, who: Ident, Query(q): Query<Calend
     ))
     .bind(user)
     .bind(sid)
-    .bind(staff(&who))
+    .bind(admin(&who))
     .bind(q.from)
     .bind(q.to)
     .fetch_all(&st.db)
@@ -65,7 +66,7 @@ pub async fn detail(State(st): State<AppState>, who: Ident, Path(id): Path<Uuid>
     let mut v: Value = sqlx::query_scalar(&format!("SELECT {MATCH_JSON} FROM matches m JOIN users h ON h.id = m.host_id WHERE m.id = $4"))
         .bind(user)
         .bind(sid)
-        .bind(staff(&who))
+        .bind(admin(&who))
         .bind(id)
         .fetch_one(&st.db)
         .await?;
@@ -220,7 +221,7 @@ pub async fn update(State(st): State<AppState>, m: Member, Path(id): Path<Uuid>,
     if !editable {
         return Err(e409("MATCH_NOT_OPEN", "Pertandingan yang sudah dimulai atau dibatalkan tidak bisa diubah"));
     }
-    let taken: i64 = sqlx::query_scalar("SELECT count(*) FROM join_requests WHERE match_id = $1 AND status IN ('awaiting_payment','confirmed')").bind(id).fetch_one(&mut *tx).await?;
+    let taken: i64 = sqlx::query_scalar("SELECT count(*) FROM join_requests WHERE match_id = $1 AND status = 'confirmed'").bind(id).fetch_one(&mut *tx).await?;
     if b.capacity.is_some_and(|c| (c as i64) < taken) {
         return Err(e409("CAPACITY_BELOW_TAKEN", "Kapasitas di bawah jumlah kursi terisi"));
     }
@@ -345,7 +346,7 @@ pub async fn history(State(st): State<AppState>, m: Member, Query(q): Query<Hist
     ))
     .bind(m.id)
     .bind(None::<Uuid>)
-    .bind(m.role >= Role::Host)
+    .bind(m.role >= Role::Admin)
     .bind(all)
     .bind(page.cursor())
     .bind(page.limit() + 1)

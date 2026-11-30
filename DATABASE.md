@@ -315,12 +315,19 @@ Games played and minutes played are counted from `done` games, never stored on t
 
 `settings` gains `pay_qris_path` (file in the media volume), `pay_holder`, `pay_ewallet_number`, `pay_ewallet_names` and `pay_banks` (`jsonb`, `[{bank, number}]`). New table `payment_claims(id, user_id, join_request_id, amount_idr, method, note, status pending|confirmed|rejected, decided_by, wallet_txn_id, created_at, decided_at)`; a confirmed claim points at the `manual_credit` ledger row it created.
 
+### Batch of 2026-11-30 (migrations `0007` to `0010`)
+
+- `0007_claim_proof.sql`: `payment_claims.proof_path` (file in the media volume). Required for new claims (DEC-030).
+- `0008_over_capacity.sql`: `join_requests.over_capacity boolean NOT NULL DEFAULT false`, set when the request was made on a full match (DEC-029).
+- `0009_close_guest_requests.sql`: data only. Cancels guest requests still `pending` or `awaiting_payment`; confirmed guest seats are kept (DEC-027).
+- `0010_whatsapp_groups.sql`: `matches.wa_group_id` (WhatsApp group of the match), `join_requests.wa_added_at` and `wa_add_attempts` (DEC-031).
+
 ## 4. Key queries
 
-**Seats taken** (calendar and approval):
+**Seats taken** (calendar and approval). Since DEC-028 only confirmed seats count; confirmations of one match take `pg_advisory_xact_lock(hashtext(match_id::text))` first:
 ```sql
 SELECT count(*) FROM join_requests
-WHERE match_id = $1 AND status IN ('awaiting_payment','confirmed');
+WHERE match_id = $1 AND status = 'confirmed';
 ```
 
 **Attended matches of a user** (history, reward; DEC-012):

@@ -25,7 +25,7 @@ pub async fn users(State(st): State<AppState>, m: Member, Query(q): Query<UsersQ
     let page = Page { cursor: q.cursor, limit: q.limit };
     let rows: Vec<Value> = sqlx::query_scalar(
         "SELECT jsonb_build_object('id', u.id, 'email', u.email, 'full_name', u.full_name, 'role', u.role, 'status', u.status, \
-           'wallet_balance_idr', w.balance_idr, 'created_at', u.created_at) \
+           'wallet_balance_idr', w.balance_idr, 'created_at', u.created_at, 'whatsapp_number', u.whatsapp_number,            'email_verified', u.email_verified_at IS NOT NULL, 'google', u.google_sub IS NOT NULL,            'matches_confirmed', (SELECT count(*) FROM join_requests j WHERE j.user_id = u.id AND j.status = 'confirmed')) \
          FROM users u JOIN wallets w ON w.user_id = u.id \
          WHERE ($1::text IS NULL OR u.full_name ILIKE '%' || $1 || '%' OR u.email ILIKE '%' || $1 || '%') \
            AND ($2::text IS NULL OR u.created_at < $2::timestamptz) ORDER BY u.created_at DESC LIMIT $3",
@@ -117,6 +117,61 @@ async fn summary(st: &AppState, q: &RangeQ) -> R<Value> {
     Ok(v)
 }
 
+#[derive(Deserialize)]
+pub struct DetailQ {
+    kind: String,
+    from: Option<NaiveDate>,
+    to: Option<NaiveDate>,
+}
+
+/// The rows behind one block of the finance summary, newest first (AC-F10-06). Same range rules as the summary.
+/// Each row: at, who, what, amount_idr, note.
+pub async fn finance_details(State(st): State<AppState>, m: Member, Query(q): Query<DetailQ>) -> R<Json<Value>> {
+    m.need(Role::Admin)?;
+    const RANGE: &str = "WITH r AS (SELECT coalesce($1::date, date_trunc('month', now() AT TIME ZONE 'Asia/Jakarta')::date) AS d1, \
+        coalesce($2::date, (now() AT TIME ZONE 'Asia/Jakarta')::date) AS d2), \
+        b AS (SELECT d1, d2, d1::timestamp AT TIME ZONE 'Asia/Jakarta' AS a, (d2 + 1)::timestamp AT TIME ZONE 'Asia/Jakarta' AS z FROM r)";
+    // Ledger rows of the given types; the match title when the row belongs to a seat.
+    let ledger = |types: &str| {
+        format!(
+            "SELECT t.created_at AS at, u.full_name AS who, coalesce(mm.title, t.txn_type::text) AS what, -t.amount_idr AS amount_idr, t.note \
+             FROM wallet_txns t JOIN users u ON u.id = t.user_id LEFT JOIN join_requests j ON j.id = t.join_request_id \
+             LEFT JOIN matches mm ON mm.id = j.match_id, b WHERE t.txn_type IN ({types}) AND t.created_at >= b.a AND t.created_at < b.z"
+        )
+    };
+    let cash_seats = "SELECT j.paid_at AS at, coalesce(u.full_name, j.guest_nickname) AS who, mm.title AS what, j.paid_idr AS amount_idr, 'tunai'::text AS note \
+         FROM join_requests j JOIN matches mm ON mm.id = j.match_id LEFT JOIN users u ON u.id = j.user_id, b \
+         WHERE j.payment_method = 'cash' AND j.status = 'confirmed' AND j.paid_at >= b.a AND j.paid_at < b.z";
+    let body = match q.kind.as_str() {
+        // money in is a credit: flip the sign back to positive
+        "cash_in" => format!(
+            "SELECT at, who, CASE what WHEN 'topup' THEN 'Top-up' WHEN 'manual_credit' THEN 'Kredit / pembayaran dikonfirmasi' ELSE what END AS what, -amount_idr AS amount_idr, note \
+             FROM ({}) x UNION ALL SELECT at, who, 'Kursi tunai: ' || what, amount_idr, note FROM ({cash_seats}) c",
+            ledger("'topup','manual_credit'")
+        ),
+        "registration" => format!("{} UNION ALL {cash_seats}", ledger("'match_payment','refund'")),
+        "membership" => ledger("'membership'"),
+        "donation" => ledger("'donation'"),
+        "court" => "SELECT mm.starts_at AS at, h.full_name AS who, mm.title || ' (' || mm.duration_hours || ' jam x Rp ' || mm.court_cost_per_hour_idr || ')' AS what, \
+             mm.court_cost_per_hour_idr * mm.duration_hours AS amount_idr, mm.location_name AS note \
+             FROM matches mm JOIN users h ON h.id = mm.host_id, b WHERE mm.cancelled_at IS NULL AND mm.starts_at >= b.a AND mm.starts_at < least(b.z, now())"
+            .to_string(),
+        "expenses" => "SELECT e.spent_on::timestamp AT TIME ZONE 'Asia/Jakarta' AS at, u.full_name AS who, e.category::text AS what, e.amount_idr, e.note \
+             FROM expenses e JOIN users u ON u.id = e.created_by, b WHERE e.spent_on BETWEEN b.d1 AND b.d2"
+            .to_string(),
+        _ => return Err(invalid("kind", "Jenis tidak dikenal")),
+    };
+    let rows: Vec<Value> = sqlx::query_scalar(&format!(
+        "{RANGE} SELECT coalesce(jsonb_agg(jsonb_build_object('at', at, 'who', who, 'what', what, 'amount_idr', amount_idr, 'note', note) ORDER BY at DESC), '[]') FROM ({body}) rows"
+    ))
+    .bind(q.from)
+    .bind(q.to)
+    .fetch_one(&st.db)
+    .await
+    .map(|v: Value| v.as_array().cloned().unwrap_or_default())?;
+    Ok(ok(rows))
+}
+
 /// Players per week and per month (12 each, current period last): confirmed seats in matches
 /// starting in the period, distinct players among them, and accounts created in the period.
 pub async fn players(State(st): State<AppState>, m: Member) -> R<Json<Value>> {
@@ -183,7 +238,7 @@ pub async fn report_xlsx(State(st): State<AppState>, m: Member, Query(q): Query<
         let e = &sum["expenses"];
         let rows = [
             ("Kas masuk (top-up, kredit manual, kursi tunai)", n(&sum["cash_in_idr"])),
-            ("Pendapatan biaya main", n(&sum["fee_income_idr"])),
+            ("Registrasi pertandingan (kursi terbayar)", n(&sum["fee_income_idr"])),
             ("Pendapatan keanggotaan", n(&sum["membership_income_idr"])),
             ("Donasi", n(&sum["donation_idr"])),
             ("Sewa lapangan", n(&sum["court_cost_idr"])),

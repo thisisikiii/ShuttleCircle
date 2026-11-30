@@ -56,6 +56,7 @@ export type JoinRequest = {
   conversion_required: boolean;
   games_played: number | null;
   note: string | null;
+  over_capacity: boolean;
   created_at: string;
 };
 
@@ -147,6 +148,11 @@ export type User = {
   role: Role;
   status: "active" | "suspended";
   wallet_balance_idr: number;
+  created_at: string;
+  whatsapp_number: string | null;
+  email_verified: boolean;
+  google: boolean;
+  matches_confirmed: number;
 };
 export type FinanceSummary = {
   cash_in_idr: number;
@@ -189,6 +195,7 @@ export type PaymentClaim = {
   amount_idr: number;
   method: string;
   note: string | null;
+  has_proof: boolean;
   status: "pending" | "confirmed" | "rejected";
   created_at: string;
   decided_at: string | null;

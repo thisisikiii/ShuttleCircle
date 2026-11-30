@@ -53,9 +53,12 @@ impl Member {
     }
 }
 
+/// Who is calling. `Guest` is a legacy guest cookie from before DEC-027 (no new ones are issued);
+/// `Anon` is anyone signed out, who may only read the calendar and match pages.
 pub enum Ident {
     Member(Member),
     Guest { sid: Uuid, nickname: String },
+    Anon,
 }
 
 impl Ident {
@@ -64,6 +67,7 @@ impl Ident {
         match self {
             Ident::Member(m) => (Some(m.id), None),
             Ident::Guest { sid, .. } => (None, Some(*sid)),
+            Ident::Anon => (None, None),
         }
     }
 }
@@ -85,8 +89,10 @@ impl FromRequestParts<AppState> for Ident {
             let c = jsonwebtoken::decode::<Claims>(token, &key, &Validation::default()).map_err(|_| e401())?.claims;
             return Ok(Ident::Member(Member { id: c.sub, role: Role::parse(&c.role).ok_or_else(e401)? }));
         }
-        let (sid, nickname) = guest_of(&parts.headers, &st.cfg.cookie_secret).ok_or_else(e401)?;
-        Ok(Ident::Guest { sid, nickname })
+        Ok(match guest_of(&parts.headers, &st.cfg.cookie_secret) {
+            Some((sid, nickname)) => Ident::Guest { sid, nickname },
+            None => Ident::Anon,
+        })
     }
 }
 
@@ -95,7 +101,7 @@ impl FromRequestParts<AppState> for Member {
     async fn from_request_parts(parts: &mut Parts, st: &AppState) -> R<Self> {
         match Ident::from_request_parts(parts, st).await? {
             Ident::Member(m) => Ok(m),
-            Ident::Guest { .. } => Err(e401()),
+            Ident::Guest { .. } | Ident::Anon => Err(e401()),
         }
     }
 }
@@ -221,22 +227,16 @@ fn send_token_mail(st: &AppState, user: Uuid, email: String, purpose: &'static s
 
 // ---------- handlers ----------
 
-#[derive(Deserialize)]
-pub struct GuestIn {
-    nickname: String,
-}
-
-pub async fn guest(State(st): State<AppState>, h: HeaderMap, Json(b): Json<GuestIn>) -> R<(HeaderMap, Json<Value>)> {
-    let nickname = b.nickname.trim().to_string();
-    if !(2..=30).contains(&nickname.chars().count()) {
-        return Err(invalid("nickname", "Nama panggilan 2–30 karakter"));
-    }
-    // Keep the sid of an existing cookie so earlier requests stay attached.
-    let sid = guest_of(&h, &st.cfg.cookie_secret).map(|g| g.0).unwrap_or_else(Uuid::new_v4);
-    let mut out = HeaderMap::new();
-    let value = sign(&st.cfg.cookie_secret, &json!({"sid": sid, "nickname": nickname}));
-    out.append(header::SET_COOKIE, cookie("sc_guest", &value, "/", 30 * 86400));
-    Ok((out, ok(json!({"kind": "guest", "nickname": nickname}))))
+/// One '@', something before it, a dotted domain after it, no whitespace (a pasted address often carries a space).
+fn valid_email(e: &str) -> bool {
+    let Some((local, domain)) = e.split_once('@') else { return false };
+    e.len() <= 254
+        && !local.is_empty()
+        && !domain.contains('@')
+        && domain.contains('.')
+        && !domain.starts_with('.')
+        && !domain.ends_with('.')
+        && !e.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
 #[derive(Deserialize)]
@@ -250,7 +250,7 @@ pub struct RegisterIn {
 pub async fn register(State(st): State<AppState>, h: HeaderMap, Json(b): Json<RegisterIn>) -> R<(HeaderMap, Json<Value>)> {
     let email = b.email.trim().to_lowercase();
     let mut f = Map::new();
-    if !email.contains('@') || email.len() > 254 {
+    if !valid_email(&email) {
         f.insert("email".into(), "Email tidak valid".into());
     }
     if b.password.len() < 8 {
@@ -412,6 +412,7 @@ pub async fn verify_email(State(st): State<AppState>, Json(b): Json<VerifyIn>) -
 pub async fn me(State(st): State<AppState>, who: Ident) -> R<Json<Value>> {
     let m = match who {
         Ident::Guest { nickname, .. } => return Ok(ok(json!({"kind": "guest", "nickname": nickname}))),
+        Ident::Anon => return Err(e401()),
         Ident::Member(m) => m,
     };
     let v: Value = sqlx::query_scalar(
@@ -577,5 +578,15 @@ mod tests {
     #[test]
     fn role_order() {
         assert!(Role::Superadmin > Role::Admin && Role::Admin > Role::Host && Role::Host > Role::Member);
+    }
+
+    #[test]
+    fn email_rules() {
+        for ok in ["a@b.co", "first.last+tag@mail.example.id"] {
+            assert!(super::valid_email(ok), "{ok}");
+        }
+        for bad in ["a b@c.co", "ab@c .co", "abc.co", "@c.co", "a@b", "a@@b.co", "a@b.co.", "a@.b.co", "a	@b.co"] {
+            assert!(!super::valid_email(bad), "{bad}");
+        }
     }
 }

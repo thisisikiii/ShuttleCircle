@@ -180,4 +180,12 @@ graph LR
 - **Acceptance:** best of 3 to 11 without deuce is won 2 sets to 1 by taps alone; a running game keeps its format when the match format changes; −1 at 0–0 reopens the last set; the saved result keeps every set and the leaderboard adds all their points; the full screen fits a phone in portrait and landscape.
 - **Verify:** `cargo test`; `python3 deploy/test/rotation_check.py` and `node deploy/test/ui_rotation.cjs` on the sandbox.
 
+### TASK-18 — Batch of 2026-11-30 (members only, paid seats, proof, groups, finance details)
+- **Objective:** Calendar first and no guest flow; a seat counts once paid and a full match grows for a paid player; full-match request to admin; required payment proof with a status page; WhatsApp group per match; finance blocks with details; court rent for admins and host only; phone menu with every page; member details for admins; email validation.
+- **Sources:** FR-01, FR-24, FR-25, FR-26; AC-F1-10, AC-F1-11, AC-F3-02, AC-F4-04, AC-F5-M2, AC-F5-M7, AC-F10-01, AC-F10-04, AC-F10-10; API.md §3.1 to §3.3, §3.7; DATABASE.md migrations 0007 to 0010.
+- **Decisions:** DEC-027 to DEC-032
+- **Blocked by:** TASK-16
+- **Acceptance:** signed out, the calendar loads and joining asks for an account; two paid players on a one-seat match both get in; a claim without proof is refused; an admin opens the proof; each finance block's details add up to it; a member never sees court rent; Admin is reachable from the phone menu at 375 px.
+- **Verify:** `cargo test`; on the sandbox `python3 deploy/test/batch10_check.py`, `payment_check.py`, `mark_paid_check.py`, `finance_check.py`, `rotation_check.py`, `node deploy/test/ui_smoke.cjs`. WhatsApp groups need a linked number, so they are checked on production with a real match.
+
 <!-- SDD_SOURCE_DOCS: api,architecture,database,decisions,design,features,prd -->

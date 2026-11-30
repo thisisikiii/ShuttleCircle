@@ -21,8 +21,12 @@ export default function ProfilePage() {
 function GuestProfile({ nickname }: { nickname: string }) {
   return (
     <>
-      <p className="text-lg font-semibold">{nickname}</p>
-      <p className="caption mb-4 text-muted">{t.common.guest}</p>
+      {nickname && (
+        <>
+          <p className="text-lg font-semibold">{nickname}</p>
+          <p className="caption mb-4 text-muted">{t.common.guest}</p>
+        </>
+      )}
       <p className="mb-4">{t.profile.guestIntro}</p>
       <div className="flex gap-2">
         <Link href="/register" className={buttonClass("primary")}>

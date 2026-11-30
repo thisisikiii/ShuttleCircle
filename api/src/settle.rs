@@ -43,14 +43,34 @@ pub async fn ledger(
     Ok(Some((id, balance)))
 }
 
+/// Serialises every step that turns a request into a confirmed seat of one match (DEC-028).
+/// Taken after the request row lock, never before, so it cannot form a cycle with approve or mark-paid.
+pub async fn seat_lock(c: &mut PgConnection, match_id: Uuid) -> sqlx::Result<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1::text))").bind(match_id).execute(&mut *c).await?;
+    Ok(())
+}
+
+/// DEC-028: a seat counts only once paid, and every approved member who pays gets in. If the match is
+/// already full, its capacity goes up by one for this player. Call after `seat_lock`.
+pub async fn make_room(c: &mut PgConnection, match_id: Uuid) -> sqlx::Result<()> {
+    sqlx::query(
+        "UPDATE matches m SET capacity = s.n + 1 FROM (SELECT count(*)::int AS n FROM join_requests WHERE match_id = $1 AND status = 'confirmed') s \
+         WHERE m.id = $1 AND s.n >= m.capacity",
+    )
+    .bind(match_id)
+    .execute(&mut *c)
+    .await?;
+    Ok(())
+}
+
 /// Tries to confirm a held request without the gateway: free match, membership, reward, wallet.
 /// Only acts on a member's `awaiting_payment` request whose hold has not run out.
 /// Returns whether the request is now `confirmed`.
 pub async fn settle(c: &mut PgConnection, request: Uuid, via_gateway: bool) -> sqlx::Result<bool> {
-    let row: Option<(Uuid, i64, String, bool)> = sqlx::query_as(
+    let row: Option<(Uuid, i64, String, bool, Uuid)> = sqlx::query_as(
         "SELECT j.user_id, m.price_idr, m.title, \
                 EXISTS (SELECT 1 FROM memberships ms WHERE ms.user_id = j.user_id \
-                        AND ms.month = date_trunc('month', m.starts_at AT TIME ZONE 'Asia/Jakarta')::date) \
+                        AND ms.month = date_trunc('month', m.starts_at AT TIME ZONE 'Asia/Jakarta')::date), m.id \
          FROM join_requests j JOIN matches m ON m.id = j.match_id \
          WHERE j.id = $1 AND j.status = 'awaiting_payment' AND j.user_id IS NOT NULL AND j.hold_expires_at > now() \
          FOR UPDATE OF j",
@@ -58,7 +78,7 @@ pub async fn settle(c: &mut PgConnection, request: Uuid, via_gateway: bool) -> s
     .bind(request)
     .fetch_optional(&mut *c)
     .await?;
-    let Some((user, price, title, member)) = row else { return Ok(false) };
+    let Some((user, price, title, member, match_id)) = row else { return Ok(false) };
 
     let (method, paid) = if price == 0 {
         ("wallet", 0)
@@ -83,6 +103,8 @@ pub async fn settle(c: &mut PgConnection, request: Uuid, via_gateway: bool) -> s
         }
     };
 
+    seat_lock(c, match_id).await?;
+    make_room(c, match_id).await?;
     sqlx::query(
         "UPDATE join_requests SET status = 'confirmed', payment_method = $2::payment_method, paid_idr = $3, \
            hold_expires_at = NULL, updated_at = now() WHERE id = $1",

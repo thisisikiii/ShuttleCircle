@@ -76,7 +76,6 @@ async fn healthz(State(st): State<AppState>) -> error::R<Json<Value>> {
 
 fn router(st: AppState) -> Router {
     let limited = Router::new()
-        .route("/auth/guest", post(auth::guest))
         .route("/auth/register", post(auth::register))
         .route("/auth/login", post(auth::login))
         .route("/auth/google/start", get(auth::google_start))
@@ -131,6 +130,7 @@ fn router(st: AppState) -> Router {
         .route("/users", get(admin::users))
         .route("/users/{id}", patch(admin::update_user))
         .route("/finance/summary", get(admin::finance))
+        .route("/finance/details", get(admin::finance_details))
         .route("/finance/players", get(admin::players))
         .route("/finance/report.xlsx", get(admin::report_xlsx))
         .route("/expenses", get(admin::expenses).post(admin::add_expense))
@@ -139,7 +139,8 @@ fn router(st: AppState) -> Router {
         .route("/settings/qris", post(payment::upload_qris).layer(DefaultBodyLimit::max(4 * 1024 * 1024)))
         .route("/payment-info", get(payment::info))
         .route("/payment-info/qris", get(payment::qris))
-        .route("/payment-claims", get(payment::claims).post(payment::claim))
+        .route("/payment-claims", get(payment::claims).post(payment::claim).layer(DefaultBodyLimit::max(payment::PROOF_MAX + 64 * 1024)))
+        .route("/payment-claims/{id}/proof", get(payment::proof).post(payment::upload_proof).layer(DefaultBodyLimit::max(payment::PROOF_MAX + 64 * 1024)))
         .route("/payment-claims/{id}/confirm", post(payment::confirm))
         .route("/payment-claims/{id}/reject", post(payment::reject))
         .route("/notifications", get(notify::list))

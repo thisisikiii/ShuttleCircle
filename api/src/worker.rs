@@ -11,12 +11,13 @@ pub async fn run(st: AppState) {
     let mut tick = tokio::time::interval(Duration::from_secs(30));
     loop {
         tick.tick().await;
-        let jobs: [(&str, sqlx::Result<()>); 6] = [
+        let jobs: [(&str, sqlx::Result<()>); 7] = [
             ("expire_holds", expire_holds(&st).await),
             ("close_started", close_started(&st).await),
             ("rewards", rewards(&st).await),
             ("email_outbox", email_outbox(&st).await),
             ("whatsapp_outbox", whatsapp_outbox(&st).await),
+            ("whatsapp_groups", whatsapp_groups(&st).await),
             ("housekeeping", housekeeping(&st).await),
         ];
         for (name, res) in jobs {
@@ -158,6 +159,46 @@ async fn whatsapp_outbox(st: &AppState) -> sqlx::Result<()> {
             tracing::warn!(error = %e, "notification whatsapp failed");
         }
         sqlx::query("UPDATE notifications SET wa_sent_at = now() WHERE id = $1").bind(id).execute(&st.db).await?;
+    }
+    Ok(())
+}
+
+/// FR-25, DEC-031: puts each confirmed player with a WhatsApp number into the match group, creating the
+/// group (named after the match, the linked club number as admin) with the first one. At most 3 adds per
+/// tick and 3 attempts per player, to stay far from bulk patterns; only matches that have not ended.
+async fn whatsapp_groups(st: &AppState) -> sqlx::Result<()> {
+    if st.cfg.waha.is_none() {
+        return Ok(());
+    }
+    let due: Vec<(Uuid, Uuid, String, Option<String>, String)> = sqlx::query_as(
+        "SELECT j.id, m.id, m.title, m.wa_group_id, u.whatsapp_number FROM join_requests j          JOIN matches m ON m.id = j.match_id JOIN users u ON u.id = j.user_id          WHERE j.status = 'confirmed' AND j.wa_added_at IS NULL AND j.wa_add_attempts < 3 AND u.whatsapp_number IS NOT NULL            AND m.cancelled_at IS NULL AND m.starts_at + make_interval(hours => m.duration_hours) > now()          ORDER BY j.updated_at LIMIT 3",
+    )
+    .fetch_all(&st.db)
+    .await?;
+    if due.is_empty() || !whatsapp::ready(st).await {
+        return Ok(());
+    }
+    for (jr, match_id, title, group, number) in due {
+        // Re-read: an earlier player in this same tick may have just created the group.
+        let group = match group {
+            Some(g) => Some(g),
+            None => sqlx::query_scalar("SELECT wa_group_id FROM matches WHERE id = $1").bind(match_id).fetch_one(&st.db).await?,
+        };
+        let done = match group {
+            Some(g) => whatsapp::add_to_group(st, &g, &number).await.is_ok(),
+            None => match whatsapp::create_group(st, &title, &number).await {
+                Ok(g) => {
+                    sqlx::query("UPDATE matches SET wa_group_id = $2 WHERE id = $1").bind(match_id).bind(&g).execute(&st.db).await?;
+                    true
+                }
+                Err(_) => false,
+            },
+        };
+        sqlx::query("UPDATE join_requests SET wa_add_attempts = wa_add_attempts + 1, wa_added_at = CASE WHEN $2 THEN now() END WHERE id = $1")
+            .bind(jr)
+            .bind(done)
+            .execute(&st.db)
+            .await?;
     }
     Ok(())
 }

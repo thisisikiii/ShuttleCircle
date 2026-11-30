@@ -22,6 +22,16 @@ passed, failed = 0, []
 PNG = bytes.fromhex("89504e470d0a1a0a0000000d4948445200000001000000010806000000""1f15c4890000000d4944415478da63f8ffff3f0005fe02fea7d6a4040000000049454e44ae426082")
 
 
+def claim_form(token, fields, proof=True):
+    """POST /payment-claims as multipart; the proof image is required (DEC-030)."""
+    b = uuid.uuid4().hex
+    nl = chr(13) + chr(10)
+    parts = [f'--{b}{nl}Content-Disposition: form-data; name="{k}"{nl}{nl}{v}{nl}'.encode() for k, v in fields.items()]
+    if proof:
+        parts.append(f'--{b}{nl}Content-Disposition: form-data; name="file"; filename="bukti.png"{nl}Content-Type: image/png{nl}{nl}'.encode() + PNG + nl.encode())
+    return call("POST", "/payment-claims", raw=b"".join(parts) + f"--{b}--{nl}".encode(), ctype=f"multipart/form-data; boundary={b}", token=token)
+
+
 def check(cond, name, detail=""):
     global passed
     if cond:
@@ -62,6 +72,10 @@ def psql(sql):
 
 print("1. setup")
 saved = psql("SELECT row_to_json(s)::text FROM (SELECT pay_qris_path, pay_holder, pay_ewallet_number, pay_ewallet_names, pay_banks FROM settings) s")
+# Uploading a QRIS deletes the old file, so keep a copy of the site's real one to put back.
+qris_old = json.loads(saved)["pay_qris_path"]
+if qris_old:
+    subprocess.run(["docker", "compose", "cp", f"api:/media/{qris_old}", "/tmp/sc-qris-backup"], cwd=DEPLOY, check=True, capture_output=True)
 root_email, _ = register("Kasir")
 subprocess.run(["docker", "compose", "exec", "-T", "api", "shuttlecircle", "create-superadmin", "--email", root_email], cwd=DEPLOY, check=True, capture_output=True)
 root = call("POST", "/auth/login", {"email": root_email, "password": "password-123"})[1]["data"]["access_token"]
@@ -96,8 +110,9 @@ try:
                                  "match_type": "intermediate", "racket_provided": False, "shuttlecock_provided": True, "price_idr": 40000}, token=root)[1]["data"]["id"]
     rid = call("POST", f"/matches/{m}/join-requests", {}, token=member)[1]["data"]["id"]
     check(call("POST", f"/join-requests/{rid}/approve", token=root)[1]["data"]["status"] == "awaiting_payment", "empty wallet: seat held")
-    check(call("POST", "/payment-claims", {"amount_idr": 0, "method": "BCA"}, token=member)[0] == 422, "claim needs an amount")
-    s, j = call("POST", "/payment-claims", {"amount_idr": 40000, "method": "BCA", "join_request_id": rid, "note": "dari Budi"}, token=member)
+    check(claim_form(member, {"amount_idr": 0, "method": "BCA"})[0] == 422, "claim needs an amount")
+    check(claim_form(member, {"amount_idr": 40000, "method": "BCA"}, proof=False)[0] == 422, "claim needs a proof")
+    s, j = claim_form(member, {"amount_idr": 40000, "method": "BCA", "join_request_id": rid, "note": "dari Budi"})
     check(s == 201 and j["data"]["status"] == "pending", "member claims the payment")
     claim = j["data"]["id"]
     pending = call("GET", "/payment-claims", token=root)[1]["data"]
@@ -114,7 +129,7 @@ try:
     check(call("POST", f"/payment-claims/{claim}/confirm", token=root)[0] == 409, "a claim is confirmed once")
 
     print("4. top-up claim, rejected")
-    claim2 = call("POST", "/payment-claims", {"amount_idr": 25000, "method": "QRIS"}, token=member)[1]["data"]["id"]
+    claim2 = claim_form(member, {"amount_idr": 25000, "method": "QRIS"})[1]["data"]["id"]
     check(call("POST", f"/payment-claims/{claim2}/reject", token=root)[1]["data"]["status"] == "rejected", "admin rejects")
     check(call("GET", "/wallets/me", token=member)[1]["data"]["balance_idr"] == 0, "rejected claim adds nothing")
     check(any(n["kind"] == "payment_rejected" for n in call("GET", "/notifications", token=member)[1]["data"]), "member told it was rejected")
@@ -126,6 +141,11 @@ finally:
     psql("UPDATE settings SET pay_qris_path = {}, pay_holder = {}, pay_ewallet_number = {}, pay_ewallet_names = {}, pay_banks = '{}'::jsonb".format(
         *("NULL" if old[k] is None else "'" + str(old[k]).replace("'", "''") + "'" for k in ("pay_qris_path", "pay_holder", "pay_ewallet_number", "pay_ewallet_names")),
         json.dumps(old["pay_banks"]).replace("'", "''")))
+    for name in subprocess.run(["docker", "compose", "exec", "-T", "api", "ls", "/media"], cwd=DEPLOY, capture_output=True, text=True).stdout.split():
+        if name.startswith("qris-") and name != qris_old:
+            subprocess.run(["docker", "compose", "exec", "-T", "api", "rm", "-f", f"/media/{name}"], cwd=DEPLOY)
+    if qris_old:
+        subprocess.run(["docker", "compose", "cp", "/tmp/sc-qris-backup", f"api:/media/{qris_old}"], cwd=DEPLOY, check=True, capture_output=True)
 
 print(f"\n{passed} passed, {len(failed)} failed")
 sys.exit(1 if failed else 0)

@@ -43,8 +43,7 @@ Lists that can grow (ledger, notifications, users, history, request queue) use c
 
 | Method & path | Who | Purpose |
 |:---|:---|:---|
-| `POST /auth/guest` | Anyone | Body `{nickname}` (2–30 chars). Sets `sc_guest` |
-| `POST /auth/register` | Anyone | Body `{email, password, full_name, whatsapp_number?}`. Creates user + wallet, sets `sc_refresh`, returns access token. Links guest requests (AC-F1-05). `409 EMAIL_TAKEN` |
+| `POST /auth/register` | Anyone | Body `{email, password, full_name, whatsapp_number?}`. Creates user + wallet, sets `sc_refresh`, returns access token. Links requests of a legacy guest cookie (AC-F1-05). `409 EMAIL_TAKEN`. `422` when the email has whitespace, no `@`, more than one `@` or a domain without a dot |
 | `POST /auth/login` | Anyone | Body `{email, password}`. Same response and guest linking as register. `401` on bad credentials or suspended |
 | `GET /auth/google/start` | Anyone | Redirects to Google |
 | `GET /auth/google/callback` | Google | Validates `state`, creates or finds the user, sets `sc_refresh`, links guest requests, redirects to `/` |
@@ -66,14 +65,14 @@ Lists that can grow (ledger, notifications, users, history, request queue) use c
   "unread_notifications": 2
 } }
 ```
-For a guest: `{ "data": { "kind": "guest", "nickname": "Budi" } }`. Anonymous: `401`.
+For a legacy guest cookie (DEC-027: none are issued any more): `{ "data": { "kind": "guest", "nickname": "Budi" } }`. Signed out: `401`; the web app then shows the calendar as a visitor.
 
 ### 3.2 Matches
 
 | Method & path | Who | Purpose |
 |:---|:---|:---|
-| `GET /matches?from=&to=` | Guest, Member | Calendar. Range clamped silently to `[today−1 month, today+3 months]` (AC-F2-01) |
-| `GET /matches/{id}` | Guest, Member | Detail. Members also get the confirmed roster (names). Approvers also get all requests |
+| `GET /matches?from=&to=` | Anyone, signed in or not | Calendar. Range clamped silently to `[today−1 month, today+3 months]` (AC-F2-01) |
+| `GET /matches/{id}` | Anyone, signed in or not | Detail. Members also get the confirmed roster (names). Approvers also get all requests |
 | `POST /matches` | Host, Admin | Create |
 | `PATCH /matches/{id}` | Host (own), Admin | Edit (AC-F3-04, AC-F3-05). `409` if capacity < seats taken |
 | `POST /matches/{id}/cancel` | Superadmin | Cancel, refund, notify (DEC-016) |
@@ -94,7 +93,7 @@ Match object:
   "my_request": { "id": "…", "status": "pending" }
 }
 ```
-`status` is computed (AC-F2-03). `my_request` is the caller's open request, if any. `court_cost_per_hour_idr` is returned only to hosts and admins.
+`status` is computed (AC-F2-03). `my_request` is the caller's open request, if any. `seats_taken` counts confirmed seats only (DEC-028). `court_cost_per_hour_idr` is in the object only for admins and the match's own host; for everyone else the key is absent, not null (DEC-027 batch, 2026-11-30).
 
 `POST /matches` body: the writable fields above plus `court_cost_per_hour_idr` and optional `host_id`. If `host_id` is omitted the caller is host (FR-06). A caller with role host may only pass their own id (`403` otherwise). Validation per AC-F3-01 → `422`.
 
@@ -102,12 +101,12 @@ Match object:
 
 | Method & path | Who | Purpose |
 |:---|:---|:---|
-| `POST /matches/{id}/join-requests` | Guest, Member | Body `{note?}`. Identity comes from the session, never the body. `409` duplicate, match not `scheduled`, or guest already has 3 open requests |
+| `POST /matches/{id}/join-requests` | Member | Body `{note?}`. Identity comes from the session, never the body. `401` when signed out (DEC-027). `409` duplicate or match not `scheduled`. On a full match the request gets `over_capacity: true` and every admin is notified (FR-24) |
 | `GET /me/join-requests` | Guest, Member | Caller's requests, newest first |
 | `GET /join-requests?status=pending` | Approver | Queue across the matches the caller may approve |
 | `POST /join-requests/{id}/approve` | Approver | See below |
 | `POST /join-requests/{id}/reject` | Approver | `pending` → `rejected`. `409` otherwise |
-| `POST /join-requests/{id}/mark-paid` | Admin | `awaiting_payment` or `expired` → `confirmed`, `payment_method: "cash"`, paid outside the app; no wallet movement. Expired needs an open match with room (`409 MATCH_NOT_OPEN`, `MATCH_FULL`); `409 ALREADY_PROCESSED` otherwise (AC-F5-M6) |
+| `POST /join-requests/{id}/mark-paid` | Admin | `awaiting_payment` or `expired` → `confirmed`, `payment_method: "cash"`, paid outside the app; no wallet movement. A full match gets one more seat (DEC-028). Expired needs an open match (`409 MATCH_NOT_OPEN`); `409 ALREADY_PROCESSED` otherwise (AC-F5-M6) |
 | `POST /join-requests/{id}/cancel` | Owner | Withdraw `pending` or `awaiting_payment` |
 | `POST /join-requests/{id}/pay` | Owner (member) | See below |
 
@@ -121,15 +120,16 @@ Join request object:
   "hold_expires_at": "2026-12-01T10:30:00Z",
   "conversion_required": true,
   "games_played": null,
+  "over_capacity": false,
   "created_at": "2026-12-01T09:12:00Z"
 }
 ```
 `conversion_required` is true when the request is `awaiting_payment` and not yet linked to a member (DEC-004).
 
-**Approve.** Allowed from `pending` or `expired`. In one transaction: lock the match, check it is still `scheduled` and has a free seat, then run settlement.
+**Approve.** Allowed from `pending` or `expired`. In one transaction: lock the match, check it is still `scheduled`, then run settlement. When the confirmed seats already fill the match, only an admin may approve (`403 ADMIN_ONLY`); the extra seat is added when the player's seat is confirmed (DEC-028, DEC-029). An approved but unpaid request holds no seat.
 - Covered (membership, reward or wallet) → `200`, `status: "confirmed"`, `payment_method` set.
 - Not covered, or the requester is a guest → `200`, `status: "awaiting_payment"`, `hold_expires_at = now + 30 min` (DEC-002, DEC-009).
-- `409 ALREADY_PROCESSED`, `409 MATCH_FULL`, `409 MATCH_NOT_OPEN`.
+- `409 ALREADY_PROCESSED`, `409 MATCH_NOT_OPEN`, `403 ADMIN_ONLY`.
 
 Approval never calls Midtrans, so a gateway outage cannot block it.
 
@@ -198,9 +198,10 @@ Media are fetched with the bearer header and shown through object URLs, so files
 
 | Method & path | Who | Purpose |
 |:---|:---|:---|
-| `GET /users?q=` | Admin | Search by name or email |
+| `GET /users?q=` | Admin | Search by name or email. Each row: `id, email, full_name, role, status, wallet_balance_idr, created_at, whatsapp_number, email_verified, google, matches_confirmed` |
 | `PATCH /users/{id}` | Superadmin | `{role?, status?}`. Not on self |
 | `GET /finance/summary?from=&to=` | Admin | Figures of AC-F10-01, plus `discrepancy_idr` (AC-F10-07), `from`, `to` |
+| `GET /finance/details?kind=&from=&to=` | Admin | The rows behind one finance block, newest first: `[{at, who, what, amount_idr, note}]`. `kind`: `cash_in`, `registration`, `membership`, `donation`, `court`, `expenses`; the amounts add up to the block (DEC-032). `422` for another kind |
 | `GET /finance/players` | Admin | `{weeks: [...], months: [...]}`, 12 each, oldest first: `{start, seats, players, new_members}` (AC-F10-08) |
 | `GET /finance/report.xlsx?from=&to=` | Admin | Excel workbook of AC-F10-09, sent as an attachment |
 | `GET /expenses?from=&to=` | Admin | List |
@@ -218,8 +219,10 @@ Manual payment (FR-22):
 | `GET /payment-info/qris` | Member | The QRIS image (`404` when not set) |
 | `POST /settings/qris` | Superadmin | Multipart `file`: JPEG, PNG or WebP, at most 3 MB; replaces the old image |
 | `PATCH /settings` | Superadmin (payment fields) | Also takes `pay_holder`, `pay_ewallet_number`, `pay_ewallet_names` (`""` clears) and `pay_banks` |
-| `POST /payment-claims` | Member | Body `{amount_idr, method, join_request_id?, note?}` → `201 {id, status: "pending"}`. `409 TOO_MANY_CLAIMS` |
-| `GET /payment-claims?status=` | Member (own), Admin (all) | Newest first, 100 max; admins default to `pending`, `status=all` for every claim |
+| `POST /payment-claims` | Member | Multipart fields `amount_idr, method, join_request_id?, note?` and the required `file` (proof: JPEG, PNG or WebP, at most 5 MB) → `201 {id, status: "pending"}`. `422` without a proof image, `409 TOO_MANY_CLAIMS`. Admins and superadmins are notified in the app, by email and by WhatsApp (DEC-030) |
+| `GET /payment-claims/{id}/proof` | Owner, Admin | The proof image; `404` for anyone else |
+| `POST /payment-claims/{id}/proof` | Owner | Multipart `file`: replaces the proof while the claim is pending; `409 ALREADY_PROCESSED` after a decision |
+| `GET /payment-claims?status=` | Member (own), Admin (all) | Newest first, 100 max; admins default to `pending`, `status=all` for every claim. Each claim has `has_proof` |
 | `POST /payment-claims/{id}/confirm` | Admin | Credits the wallet and settles held seats (AC-F5-M3) |
 | `POST /payment-claims/{id}/reject` | Admin | Notifies the member |
 

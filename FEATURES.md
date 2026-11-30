@@ -44,9 +44,10 @@ stateDiagram-v2
 ## 3. F1 — Identity & Session
 
 ### User Stories
-- As a guest, I enter a nickname and immediately browse and request to join a match without an account.
+- As a visitor, I open the site and see the match calendar straight away, without signing in (DEC-027).
+- As a visitor who wants to play, I am sent to register (or sign in) and back to the match, so I get notifications and match reminders.
 - As a member, I sign in with Google or email + password and keep my history across devices.
-- As an approved guest, I am prompted to create an account so I can pay and keep history (DEC-001, DEC-004).
+- Since 2026-11-30 there is no guest sign-in. AC-F1-01, -02, -04 and -05 describe the legacy guest cookie, which still reads and cancels its own requests and links them at sign-in.
 
 ### Acceptance Criteria
 | ID | Criterion |
@@ -59,6 +60,8 @@ stateDiagram-v2
 | AC-F1-06 | Google sign-in with a verified email that matches an existing account signs into that account. If that account's email was never verified, its password is removed. |
 | AC-F1-07 | Password reset and email verification use single-use emailed links (1 hour and 24 hours). Verification does not block use of the app. Without SMTP configured, reset is unavailable. |
 | AC-F1-08 | The first superadmin is created by a server command. Roles change only through the superadmin user screen (DEC-020). |
+| AC-F1-10 | Registration refuses an email with whitespace inside, no `@`, more than one `@`, an empty local part or a domain without a dot (`422`). Leading and trailing spaces are trimmed. |
+| AC-F1-11 | Signed out, the calendar and match pages load; the join box shows **Buat akun** and **Masuk** (returning to the match) and a note that the account carries notifications and match reminders. `POST /matches/{id}/join-requests` answers `401`. |
 | AC-F1-09 | A suspended user cannot sign in or refresh. Role and status changes take effect within 15 minutes (access token lifetime). |
 
 ### Edge Cases
@@ -97,7 +100,7 @@ stateDiagram-v2
 | ID | Criterion |
 |:---|:---|
 | AC-F3-01 | Required: `title`, `starts_at` (future), `duration_hours` (1–12), `location_name`, `location_maps_url` (https), `capacity` (≥ 1), `match_type`, `racket_provided`, `shuttlecock_provided`, `price_idr` (≥ 0), `court_cost_per_hour_idr` (≥ 0). Optional: `equipment_notes`. |
-| AC-F3-02 | Seats taken never exceed `capacity`; approval locks the match row to enforce this. |
+| AC-F3-02 | Seats taken counts confirmed seats only (DEC-028). When a paid seat is confirmed on a full match, the capacity goes up by one, so seats taken never exceed capacity. |
 | AC-F3-03 | A host may set only themselves as host and edit only own matches. Admins and superadmins may assign any user with role host or higher and edit any match. |
 | AC-F3-04 | After any request is `awaiting_payment` or `confirmed`, `price_idr` cannot change. |
 | AC-F3-05 | A started or cancelled match cannot be edited, except `games_played` and media. |
@@ -118,15 +121,15 @@ stateDiagram-v2
 | AC-F4-01 | States and transitions follow §2. |
 | AC-F4-02 | Approval is manual by the match host, an admin or a superadmin; nothing is approved or promoted automatically (DEC-003). |
 | AC-F4-03 | Approval runs settlement in the same transaction. If not covered, the request becomes `awaiting_payment` with `hold_expires_at = now + 30 min` (DEC-002, DEC-009). |
-| AC-F4-04 | Requests are accepted while a match is `scheduled`, even when full, so the host has a queue to approve from when a seat frees up. Approval fails with 409 when no seat is free. |
+| AC-F4-04 | Requests are accepted while a match is `scheduled`, even when full. On a full match the button reads **Masih mau join? Request ke admin**, the request is marked `over_capacity` (shown as "Di luar kapasitas") and every admin is notified. While the match is full only an admin approves (`403 ADMIN_ONLY` for a host); the seat is added when the player's seat is confirmed (DEC-029). |
 | AC-F4-05 | One open request (`pending`, `awaiting_payment`, `confirmed`) per player per match. |
 | AC-F4-06 | A requester can withdraw their own `pending` or `awaiting_payment` request. |
 | AC-F4-07 | Rejection and approval notify a member requester; a guest sees the status on the site. |
-| AC-F4-08 | A guest can hold at most 3 open requests. |
+| AC-F4-08 | Only members request to join (DEC-027). |
 
 ### Edge Cases
 - Two approvers act on the same request at once → the second receives 409; the transition is guarded by the current status.
-- Two approvals compete for the last seat → one succeeds, the other receives 409.
+- Two approved players pay for the last seat → both get in; the second confirmation raises the capacity by one (DEC-028).
 - Request on a started, completed or cancelled match → 409.
 - Match starts with requests still `pending` or `awaiting_payment` → the worker cancels them.
 
@@ -134,13 +137,13 @@ stateDiagram-v2
 
 ### User Stories
 - As an approved member covered by membership, reward or wallet, I am confirmed immediately.
-- As an approved member not covered, I pay by QR within 30 minutes while my seat is held.
+- As an approved member not covered, I pay within 30 minutes. The seat is mine once the payment is confirmed (DEC-028).
 
 ### Acceptance Criteria
 | ID | Criterion |
 |:---|:---|
 | AC-F5-01 | Covered at approval → `confirmed`; a wallet payment writes one `match_payment` ledger entry. |
-| AC-F5-02 | Not covered → `awaiting_payment` for exactly 30 minutes from approval (DEC-002). |
+| AC-F5-02 | Not covered → `awaiting_payment` for exactly 30 minutes from approval (DEC-002). The window holds no seat (DEC-028). |
 | AC-F5-03 | The player starts payment from their own request page. The backend first retries settlement, then creates a Midtrans Snap transaction for the full `price_idr`, expiring when the hold expires. |
 | AC-F5-04 | A verified settlement webhook credits the player's wallet, then runs settlement; the request becomes `confirmed` and a confirmation is sent. All in one transaction. |
 | AC-F5-05 | When the hold ends unpaid the worker sets `expired` and notifies the player; no other request is promoted (DEC-003). |
@@ -157,7 +160,8 @@ stateDiagram-v2
 | ID | Criterion |
 |:---|:---|
 | AC-F5-M1 | **Bayar** on a held request and **Top-up** on the Wallet page open the payment dialog: amount, QRIS image (if set), e-wallet number and names, bank accounts with copy buttons, holder name (if set). No gateway page is opened. |
-| AC-F5-M2 | **Saya sudah bayar** creates a payment claim (`amount_idr`, `method` from the shown methods, optional note, the held request if any). At most 5 pending claims per member. All active admins and superadmins get a `payment_claim` notification. |
+| AC-F5-M2 | **Saya sudah bayar** creates a payment claim (`amount_idr`, `method` from the shown methods, optional note, the held request if any) with a required proof image (JPEG, PNG or WebP, at most 5 MB; DEC-030). The button stays disabled until a file is chosen and the API refuses a claim without one. At most 5 pending claims per member. All active admins and superadmins get a `payment_claim` notification in the app, by email and by WhatsApp. |
+| AC-F5-M7 | **Status bayar** (`/payments`, in the phone menu and the top bar) lists the member's claims with amount, method, match or top-up, sent and decided times, and status (Menunggu admin, Dikonfirmasi, Ditolak), filterable by status. The owner opens their proof and replaces it while the claim is pending. Admins can switch the page to every member's claims. Admin > Pembayaran shows **Lihat bukti** on each pending claim. |
 | AC-F5-M3 | Admin > Pembayaran lists pending claims. **Konfirmasi** runs the manual-credit path (ledger `manual_credit` with note "Pembayaran <method> dikonfirmasi", then held seats settle from the wallet). **Tolak** changes nothing in the wallet and notifies the member. A claim is decided once (`409 ALREADY_PROCESSED`). |
 | AC-F5-M4 | Only a superadmin edits payment details: e-wallet number (5 to 30 digits), e-wallet names, up to 10 bank accounts (name required, 5 to 30 digits), holder name, and the QRIS image (JPEG, PNG or WebP by content, at most 3 MB). |
 | AC-F5-M6 | **Tandai lunas** (added 2026-11-26, DEC-026): on the match page an admin or superadmin confirms a held (`awaiting_payment`) or expired request as paid outside the app, for members and guests, with no claim and no wallet movement. The request becomes `confirmed` with `payment_method = cash`, `paid_idr` = match price and `paid_at` = now; a member gets a `payment_confirmed` notification. An expired request takes a seat only if the match is open and has room (`409 MATCH_NOT_OPEN` / `MATCH_FULL`); other states give `409 ALREADY_PROCESSED`; hosts and members get `403`. The amount counts in the finance dashboard's cash in and match fees on the day it was marked. |
@@ -245,10 +249,11 @@ Edge case: the 30-minute hold can end before an admin confirms. The confirmed mo
 ### Acceptance Criteria
 | ID | Criterion |
 |:---|:---|
-| AC-F10-01 | For a date range the dashboard shows: cash in (gateway top-ups + manual credits), fee income, membership income, donations, court costs (`court_cost_per_hour_idr × duration_hours` of matches that ran), other expenses, and current total member wallet balance. |
+| AC-F10-01 | For a date range Admin > Keuangan shows six blocks (DEC-032): **Kas masuk** (all money received: top-ups, confirmed claims and admin credits, seats marked paid in cash), **Registrasi pertandingan** (paid match seats minus refunds, cash seats included), **Keanggotaan**, **Donasi**, **Sewa lapangan** (`court_cost_per_hour_idr × duration_hours` of matches that ran) and **Pengeluaran lain**. Tapping a block opens its transactions (time, who, what, amount, note) with a total equal to the block. |
 | AC-F10-02 | Superadmins add and delete expenses with category (`drinking_water`, `shuttlecock`, `other`), amount, date and note. |
 | AC-F10-03 | Superadmins search users and change role and status. A superadmin cannot demote or suspend themselves. |
-| AC-F10-04 | Admins search members and view any member's wallet and ledger. |
+| AC-F10-04 | Admins search members and view any member's details (email, WhatsApp number, role, status, email verified, joined date, wallet balance, confirmed seats), wallet and ledger, from the phone too. |
+| AC-F10-10 | Court rent per hour is shown only to admins and the match's own host; the API leaves the field out for everyone else, so members never see "Rp 0". |
 | AC-F10-05 | Settings: reward on/off (admin), membership price and minimum top-up (superadmin). |
 | AC-F10-06 | The Wallet page of an admin or superadmin shows the club finance dashboard for a date range (default: this month to date): a pie of income (fee + membership + donation), outcome (court cost + all expense categories), current total member balance and the absolute ledger discrepancy, each with its amount and share; net = income − outcome. Members do not see it. |
 | AC-F10-07 | Discrepancy = sum of all `wallet_txns` − sum of all wallet balances, all time. 0 shows "Sesuai"; anything else shows "Perlu dicek". |

@@ -38,7 +38,7 @@ export default function CalendarPage() {
       <section className="court-pattern on-dark mb-6 flex flex-col gap-4 rounded-2xl border border-emerald-900 p-5 sm:p-6 md:flex-row md:items-center md:justify-between">
         <div>
           <h1>
-            {t.calendar.hero} <span className="text-lime">{me.kind === "member" ? me.full_name : me.nickname}</span>?
+            {t.calendar.hero} <span className="text-lime">{me.kind === "member" ? me.full_name : me.nickname || t.calendar.heroAnon}</span>?
           </h1>
           <p className="mt-1 max-w-2xl text-sm text-emerald-100/80">{t.calendar.heroIntro}</p>
           {create && <div className="mt-4">{create}</div>}

@@ -77,28 +77,25 @@ check(call("GET", "/wallets/me", token=member)[1]["data"]["balance_idr"] == 0, "
 check(any(n["kind"] == "payment_confirmed" for n in call("GET", "/notifications", token=member)[1]["data"]), "member notified")
 check(call("POST", f"/join-requests/{rid}/mark-paid", token=root)[0] == 409, "marked once only")
 
-print("3. guest: expired hold marked paid")
-s, _, h = call("POST", "/auth/guest", {"nickname": "Abigail"})
-cookie = "; ".join(c.split(";")[0] for c in h.get_all("Set-Cookie") or [])
-s, j, _ = call("POST", f"/matches/{m}/join-requests", {}, cookie=cookie)
-assert s == 201, (s, j)
-gid = j["data"]["id"]
-call("POST", f"/join-requests/{gid}/approve", token=root)
-psql(f"UPDATE join_requests SET status = 'expired', hold_expires_at = NULL WHERE id = '{gid}'")
+print("3. legacy guest (before DEC-027): expired hold marked paid")
+# No new guests can be made, so the old row is written straight into the database.
+gid = psql(f"INSERT INTO join_requests(match_id, guest_sid, guest_nickname, status) VALUES ('{m}', gen_random_uuid(), 'Abigail', 'expired') RETURNING id").splitlines()[0]
 s, j, _ = call("POST", f"/join-requests/{gid}/mark-paid", token=root)
 check(s == 200 and j["data"]["status"] == "confirmed" and j["data"]["player"]["kind"] == "guest", "expired guest seat marked paid", str(j))
 
-print("4. a full match refuses an expired seat")
+print("4. a full match gets one more seat for a paid player (DEC-028)")
 _, late = register("Telat")
 lid = call("POST", f"/matches/{m}/join-requests", {}, token=late)[1]["data"]["id"]
 psql(f"UPDATE join_requests SET status = 'expired' WHERE id = '{lid}'")
 s, j, _ = call("POST", f"/join-requests/{lid}/mark-paid", token=root)
-check(s == 409 and j["error"]["code"] == "MATCH_FULL", "capacity 2 already taken", str(j))
+check(s == 200 and j["data"]["status"] == "confirmed", "paid seat confirmed on a full match", str(j))
+cap = call("GET", f"/matches/{m}", token=root)[1]["data"]
+check(cap["capacity"] == 3 and cap["seats_taken"] == 3, "capacity went from 2 to 3", str((cap["capacity"], cap["seats_taken"])))
 
 print("5. finance")
 after = call("GET", "/finance/summary", token=root)[1]["data"]
-check(after["cash_in_idr"] - before["cash_in_idr"] == 80000, "cash in +80.000", f'{before["cash_in_idr"]} -> {after["cash_in_idr"]}')
-check(after["fee_income_idr"] - before["fee_income_idr"] == 80000, "match fees +80.000")
+check(after["cash_in_idr"] - before["cash_in_idr"] == 120000, "cash in +120.000", f'{before["cash_in_idr"]} -> {after["cash_in_idr"]}')
+check(after["fee_income_idr"] - before["fee_income_idr"] == 120000, "match registrations +120.000")
 check(after["discrepancy_idr"] == 0, "ledger still balanced")
 
 print(f"\n{passed} passed, {len(failed)} failed")
