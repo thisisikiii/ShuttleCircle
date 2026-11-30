@@ -25,8 +25,22 @@
   --font-mono: var(--font-inter), system-ui, sans-serif;
 }
 
+/* Phone tab bar: scrolls sideways without a visible scrollbar; the edges fade to hint at more items. */
+.tab-bar {
+  scrollbar-width: none;
+  mask-image: linear-gradient(to right, transparent, #000 1rem, #000 calc(100% - 1rem), transparent);
+}
+.tab-bar::-webkit-scrollbar {
+  display: none;
+}
+
 /* DESIGN.md §5 */
 @layer base {
+  /* safeguard: nothing may widen the page sideways (the phone tab bar scrolls inside itself) */
+  html,
+  body {
+    overflow-x: clip;
+  }
   body {
     background: var(--color-bg);
     color: var(--color-fg);

@@ -69,6 +69,44 @@ const PAGES = ["/", "/requests", "/approvals", "/wallet", "/payments", "/history
     checks++;
   }
 
+  // Phone tab bar (2026-11-30): every page in the bar, scrolling inside the bar only, never widening the page.
+  const tabBar = async (pg, label) => {
+    for (const p of PAGES) {
+      await pg.goto(BASE + p);
+      await pg.locator("h1").first().waitFor({ timeout: 15000 }).catch(() => {});
+      const w = await pg.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+      if (w !== 0) problems.push(`${label} ${p}: page ${w}px wider than the screen`);
+    }
+    await pg.goto(BASE + "/admin");
+    await pg.locator("h1").first().waitFor();
+    const bar = pg.locator("nav.tab-bar");
+    const info = await bar.evaluate((n) => {
+      const on = n.querySelector("[aria-current]").getBoundingClientRect();
+      const b = n.getBoundingClientRect();
+      return { links: n.querySelectorAll("a").length, scrolls: n.scrollWidth > n.clientWidth, activeVisible: on.left >= b.left && on.right <= b.right, left: b.left, right: b.right, vw: innerWidth };
+    });
+    if (info.links !== 9) problems.push(`${label}: tab bar has ${info.links} of 9 pages`);
+    if (!info.activeVisible) problems.push(`${label}: current page not visible in the tab bar`);
+    if (info.left !== 0 || Math.round(info.right) !== info.vw) problems.push(`${label}: tab bar not edge to edge`);
+    if (info.vw < 600 && !info.scrolls) problems.push(`${label}: tab bar does not scroll`);
+    for (const a of await bar.locator("a").all()) {
+      await a.evaluate((el) => el.scrollIntoView({ inline: "start", block: "nearest" }));
+      await pg.waitForTimeout(150);
+      const hit = await a.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        const x = Math.min(Math.max(r.x + r.width / 2, 1), innerWidth - 1);
+        return r.left > -1 && r.right <= innerWidth + 1 && el.contains(document.elementFromPoint(x, r.y + r.height / 2));
+      });
+      if (!hit) problems.push(`${label}: ${await a.textContent()} not tappable`);
+    }
+    await pg.screenshot({ path: path.join(OUT, `tabbar-${label}.png`) });
+    checks++;
+  };
+  for (const width of [390, 360, 414, 768]) {
+    await page.setViewportSize({ width, height: 844 });
+    await tabBar(page, String(width));
+  }
+
   for (const [name, [width, height]] of Object.entries(SIZES)) {
     await page.setViewportSize({ width, height });
     for (const p of PAGES) {
@@ -115,6 +153,12 @@ const PAGES = ["/", "/requests", "/approvals", "/wallet", "/payments", "/history
   await page.getByRole("dialog").waitFor();
   await page.screenshot({ path: path.join(OUT, "phone-finance-detail.png") });
   checks += 2;
+
+  // Last, because the copied session refreshes its token and signs the first context out.
+  const { devices } = require("playwright-core");
+  const iphone = await browser.newContext({ ...devices["iPhone 13"], ignoreHTTPSErrors: true, storageState: await ctx.storageState() });
+  await tabBar(await iphone.newPage(), "iphone13");
+  await iphone.close();
 
   await browser.close();
   console.log(`${checks} screens checked, ${problems.length} problems`);

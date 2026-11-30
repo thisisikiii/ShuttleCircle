@@ -3,7 +3,7 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { MeContext, atLeast, useMe, useMeQuery } from "@/lib/session";
 import { t } from "@/lib/strings";
 import type { Me, Member, Role } from "@/lib/types";
@@ -170,36 +170,35 @@ const icons = {
   profile: "M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21a8 8 0 0 1 16 0",
 };
 
-type NavItem = { href: string; label: string; icon: string; tab: boolean; badge?: number };
+type NavItem = { href: string; label: string; icon: string; badge?: number };
 
 const MENU_ICON = "M4 6h16M4 12h16M4 18h16";
 
-/** Role-scoped navigation (DESIGN.md §10). `tab` marks what fits the phone tab bar; every item is also in the phone menu. */
+/** Role-scoped navigation (DESIGN.md §10): the same items in the top bar, the phone tab bar and the phone menu. */
 export function navItems(me: Me): NavItem[] {
   const member = me.kind === "member";
   const approver = atLeast(me, "host");
-  const item = (key: keyof typeof icons, href: string, tab: boolean, badge?: number) => ({
+  const item = (key: keyof typeof icons, href: string, badge?: number) => ({
     href,
     label: t.nav[key],
     icon: icons[key],
-    tab,
     badge,
   });
   return [
-    item("calendar", "/", true),
+    item("calendar", "/"),
     // a legacy guest cookie (before DEC-027) can still see its own requests
-    ...(member || me.nickname ? [item("requests", "/requests", true)] : []),
-    ...(approver ? [item("approvals", "/approvals", true)] : []),
+    ...(member || me.nickname ? [item("requests", "/requests")] : []),
+    ...(approver ? [item("approvals", "/approvals")] : []),
     ...(member
       ? [
-          item("wallet", "/wallet", true),
-          item("payments", "/payments", false),
-          item("history", "/history", !approver),
-          item("notifications", "/notifications", false, me.unread_notifications),
+          item("wallet", "/wallet"),
+          item("payments", "/payments"),
+          item("history", "/history"),
+          item("notifications", "/notifications", me.unread_notifications),
         ]
       : []),
-    ...(atLeast(me, "admin") ? [item("admin", "/admin", false)] : []),
-    item("profile", "/profile", true),
+    ...(atLeast(me, "admin") ? [item("admin", "/admin")] : []),
+    item("profile", "/profile"),
   ];
 }
 
@@ -232,6 +231,13 @@ function Layout({ children }: { children: ReactNode }) {
   const items = navItems(me);
   const bell = items.find((i) => i.href === "/notifications");
   const [menuOpen, setMenuOpen] = useState(false);
+  const tabBar = useRef<HTMLElement>(null);
+  // The tab bar scrolls sideways when the items do not fit: bring the current page's item into view.
+  useEffect(() => {
+    const bar = tabBar.current;
+    const on = bar?.querySelector<HTMLElement>("[aria-current]");
+    if (bar && on) bar.scrollLeft = on.offsetLeft - (bar.clientWidth - on.offsetWidth) / 2;
+  }, [pathname]);
   const current = (href: string) =>
     (href === "/" ? pathname === "/" || pathname.startsWith("/matches") : pathname.startsWith(href))
       ? ("page" as const)
@@ -275,7 +281,7 @@ function Layout({ children }: { children: ReactNode }) {
               onClick={() => setMenuOpen(!menuOpen)}
               className="flex size-11 cursor-pointer items-center justify-center"
             >
-              <NavIcon item={{ href: "", label: "", tab: false, icon: menuOpen ? "M6 6l12 12M18 6L6 18" : MENU_ICON }} />
+              <NavIcon item={{ href: "", label: "", icon: menuOpen ? "M6 6l12 12M18 6L6 18" : MENU_ICON }} />
             </button>
           </div>
         </div>
@@ -303,25 +309,25 @@ function Layout({ children }: { children: ReactNode }) {
 
       <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 max-lg:pb-24 sm:px-6 lg:px-8">{children}</main>
 
+      {/* Every page in the tab bar; it scrolls sideways inside itself when they do not fit (the page never widens). */}
       <nav
+        ref={tabBar}
         aria-label={t.nav.label}
-        className="fixed inset-x-0 bottom-0 z-40 flex border-t border-white/5 bg-slate-900/95 px-1 pb-[env(safe-area-inset-bottom)] backdrop-blur-lg lg:hidden"
+        className="tab-bar fixed inset-x-0 bottom-0 z-40 flex max-w-[100vw] snap-x snap-mandatory overflow-x-auto overscroll-x-contain border-t border-white/5 bg-slate-900/95 px-1 pb-[env(safe-area-inset-bottom)] backdrop-blur-lg lg:hidden"
       >
-        {items
-          .filter((i) => i.tab)
-          .map((i) => (
-            <Link
-              key={i.href}
-              href={i.href}
-              aria-current={current(i.href)}
-              className="group flex min-h-16 min-w-0 flex-1 flex-col items-center justify-center gap-1 text-[0.6875rem] font-medium text-slate-400 aria-[current]:font-bold aria-[current]:text-lime"
-            >
-              <span className="rounded-full px-4 py-1 transition group-aria-[current]:bg-lime/15">
-                <NavIcon item={i} />
-              </span>
-              {i.label}
-            </Link>
-          ))}
+        {items.map((i) => (
+          <Link
+            key={i.href}
+            href={i.href}
+            aria-current={current(i.href)}
+            className="group flex min-h-16 min-w-[4.75rem] flex-[1_0_auto] snap-start flex-col items-center justify-center gap-1 px-1 text-[0.6875rem] font-medium whitespace-nowrap text-slate-400 aria-[current]:font-bold aria-[current]:text-lime"
+          >
+            <span className="rounded-full px-4 py-1 transition group-aria-[current]:bg-lime/15">
+              <NavIcon item={i} />
+            </span>
+            {i.label}
+          </Link>
+        ))}
       </nav>
     </div>
   );

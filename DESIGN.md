@@ -104,7 +104,7 @@ Cards are **allowed** for: lists (requests, notifications, roster, history, ledg
 - **Icon tile:** a 40 px lime-tinted rounded square with a stroke icon, in front of panel titles, ledger rows and empty states.
 - **Choices:** a small fixed set (payment method, top-up amount) is a row of pills, not a dropdown; the chosen pill is filled.
 - **States:** hover = slight brighten; focus = 2px emerald ring with 2px offset; disabled = 40% opacity + `cursor:not-allowed`; selected row = 4% tint; active nav item = lime pill with near-black label (top bar) or lime label under a lime-tinted icon pill (phone tab bar); admin tabs = segmented pill group, active tab filled slate-900. All contrast meets WCAG AA.
-- **Navigation:** a sticky dark top bar with the logo and, from 1024 px, a pill group of nav items that never wrap: icons only below 1536 px except the current page, which keeps its label; labels on every item from 1536 px. Below 1024 px phones and tablets use the bottom tab bar and the menu button.
+- **Navigation:** a sticky dark top bar with the logo and, from 1024 px, a pill group of nav items that never wrap: icons only below 1536 px except the current page, which keeps its label; labels on every item from 1536 px. Below 1024 px phones and tablets use the bottom tab bar, which holds every page for the role and scrolls sideways inside itself (snap, hidden scrollbar, faded edges, current page scrolled into view; the page never widens), plus the menu button.
 - **Sign-in gateway:** login, register and the guest nickname form share one full-screen dark page: court-line backdrop, the form in a glass card with a three-way mode switch, and a club guide (FAQ) built from the rules in FEATURES.md.
 - **Calendar hero:** a deep-green banner with the greeting, the create action for hosts, and two counts (open sessions, scheduled).
 
@@ -116,7 +116,7 @@ Cards are **allowed** for: lists (requests, notifications, roster, history, ledg
 | 768–1023px (portrait tablet) | Rail collapses to icon bar; month calendar grid kept; split-pane stacks (list, then detail as a full page) |
 | <768px (phone) | Bottom tab bar; calendar → agenda list; tables become stacked rows showing primary columns; sticky payment countdown bar; forms full width |
 
-The bottom tab bar is role-scoped: Calendar, My Requests, Wallet, History for members; approvers get Approvals in place of History, which moves under the profile menu; guests see Calendar and My Requests only. The layout must work from 360 px wide with no horizontal scroll. Inputs use 16 px text on phones so iOS does not zoom on focus. Bottom bars respect `env(safe-area-inset-bottom)`.
+The bottom tab bar is role-scoped and holds every page the role can open (up to 9 for admins), scrolling sideways when they do not fit; signed-out visitors see Calendar and Profile. The layout must work from 360 px wide with no horizontal scroll. Inputs use 16 px text on phones so iOS does not zoom on focus. Bottom bars respect `env(safe-area-inset-bottom)`.
 
 ## 11. States (Loading, Empty, Error)
 
