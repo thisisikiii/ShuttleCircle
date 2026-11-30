@@ -33,7 +33,7 @@ export function App({ children }: { children: ReactNode }) {
 
 function Brand() {
   return (
-    <span className="flex items-center gap-3">
+    <span className="flex shrink-0 items-center gap-3 whitespace-nowrap">
       <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-linear-to-br from-emerald-400 to-lime-400 shadow-md shadow-emerald-500/20">
         <svg
           aria-hidden
@@ -239,13 +239,13 @@ function Layout({ children }: { children: ReactNode }) {
   return (
     <div className="flex min-h-dvh flex-col">
       <header className="sticky top-0 z-40 border-b border-white/5 bg-slate-900/95 text-white shadow-lg backdrop-blur-lg">
-        <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
+        <div className="mx-auto flex h-16 max-w-7xl items-center 2xl:max-w-[96rem] justify-between gap-3 px-4 sm:px-6 lg:px-8">
           <Link href="/" aria-label={t.app.name}>
             <Brand />
           </Link>
           <nav
             aria-label={t.nav.label}
-            className="hidden items-center gap-1 rounded-full border border-white/10 bg-white/5 p-1 md:flex [&_svg]:size-5"
+            className="hidden min-w-0 items-center gap-1 rounded-full border border-white/10 bg-white/5 p-1 lg:flex [&_svg]:size-5"
           >
             {items.map((i) => (
               <Link
@@ -253,14 +253,15 @@ function Layout({ children }: { children: ReactNode }) {
                 href={i.href}
                 aria-current={current(i.href)}
                 title={i.label}
-                className="flex min-h-10 items-center gap-2 rounded-full px-3.5 text-sm font-semibold text-slate-300 transition hover:bg-white/10 hover:text-white aria-[current]:bg-lime aria-[current]:font-bold aria-[current]:text-slate-950 aria-[current]:shadow-[0_0_24px_-6px_rgb(163_230_53/0.7)]"
+                className="flex min-h-10 shrink-0 items-center gap-2 rounded-full px-3.5 text-sm font-semibold whitespace-nowrap text-slate-300 transition hover:bg-white/10 hover:text-white aria-[current]:bg-lime aria-[current]:font-bold aria-[current]:text-slate-950 aria-[current]:shadow-[0_0_24px_-6px_rgb(163_230_53/0.7)]"
               >
                 <NavIcon item={i} />
-                <span className="max-xl:sr-only">{i.label}</span>
+                {/* full labels only where they all fit; below that icons, with the label kept on the current page */}
+                <span className={current(i.href) ? undefined : "max-2xl:sr-only"}>{i.label}</span>
               </Link>
             ))}
           </nav>
-          <div className="flex items-center md:hidden">
+          <div className="flex items-center lg:hidden">
             {bell && (
               <Link href={bell.href} aria-label={bell.label} className="flex size-11 items-center justify-center">
                 <NavIcon item={bell} />
@@ -280,7 +281,7 @@ function Layout({ children }: { children: ReactNode }) {
         </div>
         {/* Phone menu: every page, so nothing is out of reach when the tab bar is full (admin, notifications, payments). */}
         {menuOpen && (
-          <nav id="phone-menu" aria-label={t.nav.menu} className="max-h-[calc(100dvh-4rem)] overflow-y-auto border-t border-white/10 px-4 pb-4 md:hidden">
+          <nav id="phone-menu" aria-label={t.nav.menu} className="max-h-[calc(100dvh-4rem)] overflow-y-auto border-t border-white/10 px-4 pb-4 lg:hidden">
             <ul className="grid grid-cols-2 gap-2 pt-3">
               {items.map((i) => (
                 <li key={i.href}>
@@ -300,11 +301,11 @@ function Layout({ children }: { children: ReactNode }) {
         )}
       </header>
 
-      <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 max-md:pb-24 sm:px-6 lg:px-8">{children}</main>
+      <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 max-lg:pb-24 sm:px-6 lg:px-8">{children}</main>
 
       <nav
         aria-label={t.nav.label}
-        className="fixed inset-x-0 bottom-0 z-40 flex border-t border-white/5 bg-slate-900/95 px-1 pb-[env(safe-area-inset-bottom)] backdrop-blur-lg md:hidden"
+        className="fixed inset-x-0 bottom-0 z-40 flex border-t border-white/5 bg-slate-900/95 px-1 pb-[env(safe-area-inset-bottom)] backdrop-blur-lg lg:hidden"
       >
         {items
           .filter((i) => i.tab)

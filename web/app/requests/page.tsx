@@ -67,7 +67,7 @@ export default function RequestsPage() {
                       <div
                         className={`mt-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border border-border bg-surface p-3 ${
                           r === held[0]
-                            ? "max-md:fixed max-md:inset-x-0 max-md:bottom-[calc(3.5rem+env(safe-area-inset-bottom))] max-md:z-10 max-md:border-x-0"
+                            ? "max-lg:fixed max-lg:inset-x-0 max-lg:bottom-[calc(3.5rem+env(safe-area-inset-bottom))] max-lg:z-10 max-lg:border-x-0"
                             : ""
                         }`}
                       >

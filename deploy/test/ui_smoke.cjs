@@ -33,6 +33,42 @@ const PAGES = ["/", "/requests", "/approvals", "/wallet", "/payments", "/history
   await page.reload(); // a reload refreshes the session, which picks up the new role
 
   let checks = 0;
+  // Top nav (2026-11-30 fix): no label breaks onto a second line, nothing overflows, every page is reachable.
+  for (const width of [1920, 1440, 1280, 1024, 768, 390]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto(BASE + "/admin");
+    await page.locator("h1").first().waitFor();
+    const r = await page.evaluate(() => {
+      const bad = [];
+      const oneLine = (el, what) => {
+        const rects = [...el.getClientRects()].filter((x) => x.width > 1);
+        if (rects.length > 1) bad.push(`${what} on ${rects.length} lines`);
+      };
+      oneLine(document.querySelector("header a[aria-label] span.text-xl"), "logo");
+      const nav = document.querySelector("header nav");
+      const shown = nav && nav.offsetParent !== null;
+      if (shown) {
+        for (const a of nav.querySelectorAll("a")) {
+          const label = a.querySelector(":scope > span:last-child");
+          if (label.getBoundingClientRect().width > 1) oneLine(label, `label ${a.title}`);
+          const b = a.getBoundingClientRect();
+          if (b.right > window.innerWidth || b.left < 0) bad.push(`${a.title} off screen`);
+        }
+      }
+      return { bad, shown, links: shown ? nav.querySelectorAll("a").length : 0, overflow: document.documentElement.scrollWidth - window.innerWidth };
+    });
+    r.bad.forEach((b) => problems.push(`nav ${width}: ${b}`));
+    if (r.overflow > 0) problems.push(`nav ${width}: horizontal overflow ${r.overflow}px`);
+    let links = r.links;
+    if (!r.shown) {
+      await page.getByRole("button", { name: "Menu" }).click();
+      links = await page.locator("#phone-menu a").count();
+    }
+    if (links !== 9) problems.push(`nav ${width}: ${links} of 9 pages reachable`);
+    await page.screenshot({ path: path.join(OUT, `nav-${width}.png`), clip: { x: 0, y: 0, width, height: 64 } });
+    checks++;
+  }
+
   for (const [name, [width, height]] of Object.entries(SIZES)) {
     await page.setViewportSize({ width, height });
     for (const p of PAGES) {
