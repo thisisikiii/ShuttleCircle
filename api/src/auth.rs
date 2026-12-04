@@ -146,15 +146,15 @@ pub fn guest_of(h: &HeaderMap, secret: &str) -> Option<(Uuid, String)> {
     Some((v["sid"].as_str()?.parse().ok()?, v["nickname"].as_str()?.to_string()))
 }
 
-fn rand_token() -> String {
+pub(crate) fn rand_token() -> String {
     hex::encode(rand::thread_rng().gen::<[u8; 32]>())
 }
 
-fn sha(s: &str) -> Vec<u8> {
+pub(crate) fn sha(s: &str) -> Vec<u8> {
     Sha256::digest(s.as_bytes()).to_vec()
 }
 
-async fn hash_pw(pw: String) -> R<String> {
+pub(crate) async fn hash_pw(pw: String) -> R<String> {
     tokio::task::spawn_blocking(move || {
         Argon2::default().hash_password(pw.as_bytes(), &SaltString::generate(&mut OsRng)).map(|h| h.to_string())
     })
@@ -228,7 +228,7 @@ fn send_token_mail(st: &AppState, user: Uuid, email: String, purpose: &'static s
 // ---------- handlers ----------
 
 /// One '@', something before it, a dotted domain after it, no whitespace (a pasted address often carries a space).
-fn valid_email(e: &str) -> bool {
+pub(crate) fn valid_email(e: &str) -> bool {
     let Some((local, domain)) = e.split_once('@') else { return false };
     e.len() <= 254
         && !local.is_empty()

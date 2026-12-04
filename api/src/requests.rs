@@ -59,12 +59,13 @@ pub struct NoteIn {
     note: Option<String>,
 }
 
-/// Members only (DEC-027: no guest requests). A request on a full match is marked over capacity and
+/// Members only (DEC-027: no guest requests). Open until the match ends, so a player may ask to join
+/// a match already under way; the host or an admin still approves it. A request on a full match is marked over capacity and
 /// goes to the admins, who may add a seat for it (FR-24).
 pub async fn create(State(st): State<AppState>, m: Member, Path(match_id): Path<Uuid>, Json(b): Json<NoteIn>) -> R<(StatusCode, Json<Value>)> {
     let mut tx = st.db.begin().await?;
     let (open, full, title): (bool, bool, String) = sqlx::query_as(
-        "SELECT cancelled_at IS NULL AND starts_at > now(),            (SELECT count(*) FROM join_requests s WHERE s.match_id = m.id AND s.status = 'confirmed') >= m.capacity, title          FROM matches m WHERE id = $1",
+        "SELECT cancelled_at IS NULL AND starts_at + make_interval(hours => duration_hours) > now(),            (SELECT count(*) FROM join_requests s WHERE s.match_id = m.id AND s.status = 'confirmed') >= m.capacity, title          FROM matches m WHERE id = $1",
     )
     .bind(match_id)
     .fetch_one(&mut *tx)
@@ -125,7 +126,7 @@ pub async fn queue(State(st): State<AppState>, m: Member, Query(q): Query<QueueQ
     // Oldest first: the queue is worked from the top.
     let rows: Vec<Value> = sqlx::query_scalar(&format!(
         "SELECT {REQ_JSON} WHERE j.status = $1::request_status AND ($2 OR m.host_id = $3) \
-           AND m.cancelled_at IS NULL AND m.starts_at > now() \
+           AND m.cancelled_at IS NULL AND m.starts_at + make_interval(hours => m.duration_hours) > now() \
            AND ($4::text IS NULL OR j.created_at > $4::timestamptz) ORDER BY j.created_at LIMIT $5"
     ))
     .bind(status)
@@ -144,7 +145,7 @@ pub async fn approve(State(st): State<AppState>, m: Member, Path(id): Path<Uuid>
     let match_id: Uuid = sqlx::query_scalar("SELECT match_id FROM join_requests WHERE id = $1").bind(id).fetch_one(&mut *tx).await?;
     // Lock the match first: this serialises every approval for it, so the seat count below is exact.
     let (host, capacity, open, title): (Uuid, i32, bool, String) =
-        sqlx::query_as("SELECT host_id, capacity, cancelled_at IS NULL AND starts_at > now(), title FROM matches WHERE id = $1 FOR UPDATE")
+        sqlx::query_as("SELECT host_id, capacity, cancelled_at IS NULL AND starts_at + make_interval(hours => duration_hours) > now(), title FROM matches WHERE id = $1 FOR UPDATE")
             .bind(match_id)
             .fetch_one(&mut *tx)
             .await?;
@@ -157,7 +158,7 @@ pub async fn approve(State(st): State<AppState>, m: Member, Path(id): Path<Uuid>
         return Err(e409("ALREADY_PROCESSED", "Permintaan sudah diproses"));
     }
     if !open {
-        return Err(e409("MATCH_NOT_OPEN", "Pertandingan sudah dimulai atau dibatalkan"));
+        return Err(e409("MATCH_NOT_OPEN", "Pertandingan sudah selesai atau dibatalkan"));
     }
     let taken: i64 = sqlx::query_scalar("SELECT count(*) FROM join_requests WHERE match_id = $1 AND status = 'confirmed'")
         .bind(match_id)
@@ -194,7 +195,7 @@ pub async fn mark_paid(State(st): State<AppState>, m: Member, Path(id): Path<Uui
     let match_id: Uuid = sqlx::query_scalar("SELECT match_id FROM join_requests WHERE id = $1").bind(id).fetch_one(&mut *tx).await?;
     // Same lock order as approve: match, then request.
     let (open, title, price): (bool, String, i64) =
-        sqlx::query_as("SELECT cancelled_at IS NULL AND starts_at > now(), title, price_idr FROM matches WHERE id = $1 FOR UPDATE")
+        sqlx::query_as("SELECT cancelled_at IS NULL AND starts_at + make_interval(hours => duration_hours) > now(), title, price_idr FROM matches WHERE id = $1 FOR UPDATE")
             .bind(match_id)
             .fetch_one(&mut *tx)
             .await?;
@@ -202,7 +203,7 @@ pub async fn mark_paid(State(st): State<AppState>, m: Member, Path(id): Path<Uui
         sqlx::query_as("SELECT status::text, user_id FROM join_requests WHERE id = $1 FOR UPDATE").bind(id).fetch_one(&mut *tx).await?;
     match status.as_str() {
         "awaiting_payment" => {}
-        "expired" if !open => return Err(e409("MATCH_NOT_OPEN", "Pertandingan sudah dimulai atau dibatalkan")),
+        "expired" if !open => return Err(e409("MATCH_NOT_OPEN", "Pertandingan sudah selesai atau dibatalkan")),
         "expired" => {}
         _ => return Err(e409("ALREADY_PROCESSED", "Permintaan sudah diproses")),
     }

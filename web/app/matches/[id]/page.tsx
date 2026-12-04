@@ -169,7 +169,8 @@ function JoinBox({ m }: { m: MatchDetail }) {
       </>
     );
   }
-  if (m.status !== "scheduled") return <p className="text-muted">{t.match.closed}</p>;
+  // A match under way still takes requests (late join); the host or an admin approves them.
+  if (m.status !== "scheduled" && m.status !== "ongoing") return <p className="text-muted">{t.match.closed}</p>;
   const full = m.seats_taken >= m.capacity;
   // DEC-027: joining needs an account; signed-out visitors go to register and come back here.
   if (me.kind !== "member") {
@@ -198,6 +199,7 @@ function JoinBox({ m }: { m: MatchDetail }) {
       }}
     >
       <h3>{t.match.joinTitle}</h3>
+      {m.status === "ongoing" && <p className="text-muted">{t.match.lateNote}</p>}
       {full && <p className="text-muted">{t.match.fullNote}</p>}
       <Input label={t.match.note} value={note} onChange={(e) => setNote(e.target.value)} maxLength={200} />
       {join.isError && <ErrorAlert error={join.error} />}
