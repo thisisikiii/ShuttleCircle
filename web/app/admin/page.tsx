@@ -13,7 +13,7 @@ import { atLeast } from "@/lib/session";
 import { t } from "@/lib/strings";
 import type { Expense, ExpenseCategory, FinanceSummary, Member, Role, Settings, User } from "@/lib/types";
 
-const TABS = ["finance", "payments", "members", "invite", "whatsapp", "settings"] as const;
+const TABS = ["finance", "payments", "members", "addMember", "invite", "whatsapp", "settings"] as const;
 
 const submit = (run: () => void) => (e: FormEvent) => {
   e.preventDefault();
@@ -47,6 +47,7 @@ function Admin({ me }: { me: Member }) {
         {tab === "finance" && <Finance isSuper={isSuper} />}
         {tab === "payments" && <PaymentsTab isSuper={isSuper} />}
         {tab === "members" && <Members isSuper={isSuper} selfId={me.id} />}
+        {tab === "addMember" && <AddMember isSuper={isSuper} />}
         {tab === "invite" && <InviteForm />}
         {tab === "whatsapp" && <WhatsApp />}
         {tab === "settings" && <SettingsForm isSuper={isSuper} />}
@@ -273,6 +274,58 @@ function Members({ isSuper, selfId }: { isSuper: boolean; selfId: string }) {
       </div>
       {user && <MemberPanel key={user.id} user={user} isSuper={isSuper} isSelf={user.id === selfId} />}
     </div>
+  );
+}
+
+type Sent = { sent: boolean; error: string | null };
+
+/** Admin creates an account; the API sends the set-password link by email and WhatsApp. */
+function AddMember({ isSuper }: { isSuper: boolean }) {
+  const blank = { email: "", full_name: "", whatsapp_number: "", role: "member" as Role };
+  const [f, setF] = useState(blank);
+  const [done, setDone] = useState<{ name: string; email: Sent; whatsapp: Sent | null } | null>(null);
+  const create = useAct(
+    () => api.post<{ id: string; email: Sent; whatsapp: Sent | null }>("/users", f),
+    (r) => {
+      setDone({ name: f.full_name, email: r.data.email, whatsapp: r.data.whatsapp });
+      setF(blank);
+    },
+  );
+  const err = fieldErrors(create.error);
+  const roles: Role[] = isSuper ? ["member", "host", "admin", "superadmin"] : ["member", "host"];
+  return (
+    <form onSubmit={submit(() => create.mutate())} className="max-w-[640px] space-y-3">
+      <p className="text-muted">{t.admin.addIntro}</p>
+      <Input label={t.admin.name} required value={f.full_name} onChange={(e) => setF({ ...f, full_name: e.target.value })} error={err.full_name} />
+      <Input label={t.admin.email} type="email" required value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} error={err.email} />
+      <Input
+        label={t.admin.whatsappNumber}
+        type="tel"
+        inputMode="tel"
+        placeholder="0812…"
+        value={f.whatsapp_number}
+        onChange={(e) => setF({ ...f, whatsapp_number: e.target.value })}
+        error={err.whatsapp_number}
+      />
+      <Select label={t.admin.roleLabel} value={f.role} onChange={(e) => setF({ ...f, role: e.target.value as Role })} error={err.role}>
+        {roles.map((r) => (
+          <option key={r} value={r}>
+            {t.role[r]}
+          </option>
+        ))}
+      </Select>
+      {!isSuper && <p className="caption text-muted">{t.admin.adminRoleHint}</p>}
+      {create.isError && Object.keys(err).length === 0 && <ErrorAlert error={create.error} />}
+      <Button type="submit" variant="primary" disabled={create.isPending}>
+        {t.admin.create}
+      </Button>
+      {done && (
+        <Alert tone="info">
+          {t.admin.created(done.name)} {t.admin.sentVia("Email", done.email.sent, done.email.error)}
+          {done.whatsapp && ` · ${t.admin.sentVia("WhatsApp", done.whatsapp.sent, done.whatsapp.error)}`}
+        </Alert>
+      )}
+    </form>
   );
 }
 

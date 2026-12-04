@@ -1,7 +1,7 @@
 use crate::{
-    auth::{Member, Role},
+    auth::{self, Member, Role},
     error::*,
-    AppState,
+    notify, whatsapp, AppState,
 };
 use axum::{
     extract::{Path, Query, State},
@@ -36,6 +36,97 @@ pub async fn users(State(st): State<AppState>, m: Member, Query(q): Query<UsersQ
     .fetch_all(&st.db)
     .await?;
     Ok(paged(rows, page.limit(), "created_at"))
+}
+
+#[derive(Deserialize)]
+pub struct NewUserIn {
+    email: String,
+    full_name: String,
+    whatsapp_number: Option<String>,
+    role: Option<String>,
+}
+
+/// An admin adds an account by hand. It has no password yet: the person gets a set-password link
+/// (valid 3 days) by email and, when a number is given, by WhatsApp. Admins may create members and
+/// hosts; only a superadmin may create admins.
+pub async fn create_user(State(st): State<AppState>, m: Member, Json(b): Json<NewUserIn>) -> R<(StatusCode, Json<Value>)> {
+    m.need(Role::Admin)?;
+    let email = b.email.trim().to_lowercase();
+    let name = b.full_name.trim();
+    let wa = b.whatsapp_number.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let role_text = b.role.as_deref().unwrap_or("member");
+    let mut f = serde_json::Map::new();
+    if !auth::valid_email(&email) {
+        f.insert("email".into(), "Email tidak valid".into());
+    }
+    if name.is_empty() {
+        f.insert("full_name".into(), "Nama wajib diisi".into());
+    }
+    if wa.is_some_and(|n| whatsapp::chat_id(n).is_none()) {
+        f.insert("whatsapp_number".into(), "Nomor WhatsApp tidak valid".into());
+    }
+    let role = Role::parse(role_text);
+    if role.is_none() {
+        f.insert("role".into(), "Peran tidak dikenal".into());
+    }
+    if !f.is_empty() {
+        return Err(e422(Value::Object(f)));
+    }
+    if role.is_some_and(|r| r >= Role::Admin) {
+        m.need(Role::Superadmin)?;
+    }
+    let token = auth::rand_token();
+    // users needs a password or a Google login: a random one nobody knows, replaced via the link.
+    let placeholder = auth::hash_pw(auth::rand_token()).await?;
+    let mut tx = st.db.begin().await?;
+    let id: Uuid = sqlx::query_scalar("INSERT INTO users(email, password_hash, full_name, whatsapp_number, role) VALUES ($1, $5, $2, $3, $4::user_role) RETURNING id")
+        .bind(&email)
+        .bind(name)
+        .bind(wa)
+        .bind(role_text)
+        .bind(placeholder)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| match &e {
+            sqlx::Error::Database(d) if d.is_unique_violation() => e409("EMAIL_TAKEN", "Email sudah terdaftar"),
+            _ => e.into(),
+        })?;
+    sqlx::query("INSERT INTO wallets(user_id) VALUES ($1)").bind(id).execute(&mut *tx).await?;
+    // A reset token: using it sets the first password and marks the email verified.
+    sqlx::query("INSERT INTO email_tokens(token_hash, user_id, purpose, expires_at) VALUES ($1, $2, 'reset', now() + interval '72 hours')")
+        .bind(auth::sha(&token))
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    let inviter: String = sqlx::query_scalar("SELECT full_name FROM users WHERE id = $1").bind(m.id).fetch_one(&mut *tx).await?;
+    tx.commit().await?;
+
+    let url = &st.cfg.public_url;
+    let role_label = match role_text {
+        "host" => "host",
+        "admin" => "admin",
+        "superadmin" => "superadmin",
+        _ => "anggota",
+    };
+    let subject = "Akun ShuttleCircle kamu sudah dibuat";
+    let text = format!(
+        "Halo {name},\n\n{inviter} sudah membuatkan akun ShuttleCircle untukmu sebagai {role_label}.\n\n\
+         Email untuk masuk: {email}\n\nBuat password kamu di tautan ini (berlaku 3 hari):\n{url}/reset?token={token}\n\n\
+         Setelah itu masuk di {url}/login"
+    );
+    let res = |r: Result<(), String>| json!({"sent": r.is_ok(), "error": r.err()});
+    let mail = match &st.cfg.smtp {
+        Some(smtp) => notify::send_mail(smtp, &email, subject, &text).await.map_err(|e| {
+            tracing::warn!(error = %e, "new account email failed");
+            "Email gagal dikirim".to_string()
+        }),
+        None => Err("Email belum diatur".into()),
+    };
+    let whatsapp = match wa {
+        Some(n) => res(whatsapp::send(&st, n, &format!("*{subject}*\n\n{text}")).await),
+        None => Value::Null,
+    };
+    Ok((StatusCode::CREATED, ok(json!({"id": id, "email": res(mail), "whatsapp": whatsapp}))))
 }
 
 #[derive(Deserialize)]

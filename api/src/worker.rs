@@ -43,11 +43,11 @@ async fn expire_holds(st: &AppState) -> sqlx::Result<()> {
     Ok(())
 }
 
-/// Requests still undecided or unpaid when the match starts are closed.
+/// Requests still undecided or unpaid when the match ends are closed (late joins are allowed while it runs).
 async fn close_started(st: &AppState) -> sqlx::Result<()> {
     sqlx::query(
         "UPDATE join_requests j SET status = 'cancelled', hold_expires_at = NULL, updated_at = now() FROM matches m \
-         WHERE m.id = j.match_id AND j.status IN ('pending','awaiting_payment') AND m.starts_at <= now()",
+         WHERE m.id = j.match_id AND j.status IN ('pending','awaiting_payment') AND m.starts_at + make_interval(hours => m.duration_hours) <= now()",
     )
     .execute(&st.db)
     .await?;

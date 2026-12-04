@@ -127,7 +127,7 @@ fn router(st: AppState) -> Router {
         .route("/memberships", post(wallet::membership))
         .route("/donations", post(wallet::donate))
         .route("/webhooks/midtrans", post(payments::webhook))
-        .route("/users", get(admin::users))
+        .route("/users", get(admin::users).post(admin::create_user))
         .route("/users/{id}", patch(admin::update_user))
         .route("/finance/summary", get(admin::finance))
         .route("/finance/details", get(admin::finance_details))
