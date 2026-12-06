@@ -1,0 +1,107 @@
+# ShuttleCircle on the fleet Swarm (stack "shuttlecircle"). Deployed by deploy/deploy.sh from the GitHub pipeline.
+# Manual deploy on the manager:
+#   SC_API_IMAGE=localhost:5000/shuttlecircle-api:<tag> SC_WEB_IMAGE=localhost:5000/shuttlecircle-web:<tag> \
+#   docker stack deploy --detach=false -c deploy/stack.yml shuttlecircle
+# Env files and the Caddyfile config live on the manager in /data/cluster/ and never go into git.
+# InstaBox kernels have no IPVS: every service uses endpoint_mode dnsrr and nothing is published on the routing mesh.
+# Public traffic arrives through cloudflared (stack "edge") on the shared network fc-net, at shuttlecircle_caddy:80.
+services:
+  caddy:
+    image: caddy@sha256:4e2425f6009577e7c651010f16679c28f7d12df3e7b1914f941a7a3370746b3c
+    environment:
+      SITE_ADDRESS: ":80"
+    configs:
+      - source: sc_caddyfile
+        target: /etc/caddy/Caddyfile
+    networks: [default, fc-net]
+    deploy:
+      replicas: 2
+      endpoint_mode: dnsrr
+      placement:
+        max_replicas_per_node: 1
+        constraints: ["node.labels.fc.sc-web==true"]
+      restart_policy: { condition: any }
+
+  web:
+    image: ${SC_WEB_IMAGE:?set SC_WEB_IMAGE}
+    networks: [default]
+    deploy:
+      replicas: 2
+      endpoint_mode: dnsrr
+      placement:
+        max_replicas_per_node: 1
+        constraints: ["node.labels.fc.sc-web==true"]
+      restart_policy: { condition: any }
+      # Two replicas: replace one at a time, so the site stays up during a deploy.
+      update_config: { parallelism: 1, order: stop-first, failure_action: rollback, monitor: 20s }
+
+  # One replica only: uploads live on the local media volume and the background worker must not run twice.
+  api:
+    image: ${SC_API_IMAGE:?set SC_API_IMAGE}
+    stop_signal: SIGINT
+    env_file: [/data/cluster/env/shuttlecircle.api.env]
+    environment:
+      MEDIA_DIR: /media
+      MALLOC_ARENA_MAX: "2"
+      MALLOC_MMAP_THRESHOLD_: "1048576"
+    volumes: [sc_media:/media]
+    networks: [default]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/api/v1/healthz"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    deploy:
+      replicas: ${SC_API_REPLICAS:-1}
+      endpoint_mode: dnsrr
+      placement: { constraints: ["node.labels.fc.sc-data==true"] }
+      restart_policy: { condition: any }
+      # The health check gates the update; a task that never gets healthy rolls the service back.
+      update_config: { parallelism: 1, order: stop-first, failure_action: rollback, monitor: 45s }
+
+  db:
+    image: postgres@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+    env_file: [/data/cluster/env/shuttlecircle.db.env]
+    volumes: [sc_pgdata:/var/lib/postgresql/data]
+    networks: [default]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U shuttlecircle"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    deploy:
+      endpoint_mode: dnsrr
+      placement: { constraints: ["node.labels.fc.sc-data==true"] }
+      restart_policy: { condition: any }
+
+  waha:
+    image: devlikeapro/waha@sha256:0d64cce14a922f61bb9a620474086d1f5695f2522e7e1088704e6eca3a085d0c
+    env_file: [/data/cluster/env/shuttlecircle.waha.env]
+    environment:
+      WHATSAPP_DEFAULT_ENGINE: NOWEB
+      WAHA_DASHBOARD_ENABLED: "false"
+      WHATSAPP_SWAGGER_ENABLED: "false"
+    volumes: [sc_waha_sessions:/app/.sessions]
+    networks: [default]
+    deploy:
+      # Live since the cutover. The same WhatsApp session must never run in two places.
+      replicas: ${SC_WAHA_REPLICAS:-1}
+      endpoint_mode: dnsrr
+      placement: { constraints: ["node.labels.fc.sc-data==true"] }
+      restart_policy: { condition: any }
+
+configs:
+  sc_caddyfile:
+    file: /data/cluster/configs/shuttlecircle.Caddyfile
+
+volumes:
+  sc_pgdata:
+  sc_media:
+  sc_waha_sessions:
+
+networks:
+  default:
+    driver: overlay
+    driver_opts: { com.docker.network.driver.mtu: "1230" }
+  fc-net:
+    external: true
