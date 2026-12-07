@@ -154,4 +154,4 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Keep the running image and one rollback image per node
-        run: KEEP=1 sh deploy/prune.sh shuttlecircle-api shuttlecircle-web
+        run: sh deploy/prune.sh shuttlecircle-api shuttlecircle-web
