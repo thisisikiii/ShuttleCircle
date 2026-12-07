@@ -20,9 +20,7 @@ docker push "$SC_WEB_IMAGE"
 
 # Database backup before the api (and its migrations) changes. Runs on the node that holds the database,
 # writes /data/backups/shuttlecircle/sc-<time>-<tag>.sql.gz there and keeps the newest 7.
-BK="sc-backup-$TAG"
-docker service create --detach=false --quiet --name "$BK" --mode replicated-job --restart-condition none \
-  --constraint node.labels.fc.sc-data==true \
+node_run "sc-backup-$TAG" node.labels.fc.sc-data==true \
   --mount type=bind,source=/var/run/docker.sock,target=/var/run/docker.sock \
   --mount type=bind,source=/data,target=/data \
   docker:29-cli sh -c '
@@ -33,11 +31,8 @@ docker service create --detach=false --quiet --name "$BK" --mode replicated-job 
     docker exec "$c" sh -c '"'"'pg_dump -U "$POSTGRES_USER" "${POSTGRES_DB:-$POSTGRES_USER}"'"'"' | gzip > "$f"
     [ "$(gzip -dc "$f" | head -c 100 | wc -c)" -gt 0 ] || { echo "empty dump"; exit 1; }
     ls -1t $d/sc-*.sql.gz | tail -n +8 | xargs -r rm -f
-    echo "backup $f $(du -h "$f" | cut -f1)"' >/dev/null
-ok=$(docker service ps "$BK" --format '{{.CurrentState}}' | grep -c '^Complete' || true)
-docker service logs --raw "$BK" 2>/dev/null || true
-docker service rm "$BK" >/dev/null
-[ "$ok" -ge 1 ] || { echo "::error::database backup failed, not deploying"; exit 1; }
+    echo "backup $f $(du -h "$f" | cut -f1)"' ||
+  { echo "::error::database backup failed, not deploying"; exit 1; }
 
 docker stack deploy --detach=false -c deploy/stack.yml shuttlecircle
 { healthy http://shuttlecircle_caddy:80/api/v1/healthz && healthy http://shuttlecircle_caddy:80/; } ||
