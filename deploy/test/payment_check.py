@@ -2,6 +2,7 @@
 Run from deploy/ of a test or sandbox stack: BASE=http://localhost:8091 python3 test/payment_check.py
 It saves the current payment settings first and puts them back at the end, but its QRIS upload
 deletes the old QRIS file: run it before seeding real details, never on production."""
+import concurrent.futures
 import datetime as dt
 import json
 import os
@@ -128,7 +129,49 @@ try:
     check(call("GET", "/wallets/me", token=member)[1]["data"]["balance_idr"] == 0, "credit fully used by the seat")
     check(call("POST", f"/payment-claims/{claim}/confirm", token=root)[0] == 409, "a claim is confirmed once")
 
-    print("4. top-up claim, rejected")
+    print("4. one payment is credited once")
+    balance = lambda: call("GET", "/wallets/me", token=member)[1]["data"]["balance_idr"]
+    code = lambda r: (r[0], (r[1] or {}).get("error", {}).get("code"))
+
+    def held_seat(title):
+        mid = call("POST", "/matches", {"title": f"{title} {RUN}", "location_name": "GOR", "location_maps_url": "https://maps.app.goo.gl/x",
+                                       "starts_at": (dt.datetime.now(dt.timezone.utc) + dt.timedelta(days=1)).isoformat(), "duration_hours": 2, "capacity": 4,
+                                       "match_type": "intermediate", "racket_provided": False, "shuttlecock_provided": True, "price_idr": 40000}, token=root)[1]["data"]["id"]
+        jr = call("POST", f"/matches/{mid}/join-requests", {}, token=member)[1]["data"]["id"]
+        assert call("POST", f"/join-requests/{jr}/approve", token=root)[1]["data"]["status"] == "awaiting_payment"
+        return mid, {"amount_idr": 40000, "method": "BCA", "join_request_id": jr}
+
+    check(code(claim_form(member, {"amount_idr": 40000, "method": "BCA", "join_request_id": rid})) == (409, "ALREADY_PAID"), "no proof for a paid seat")
+    _, seat = held_seat("Dobel")
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        sent = list(pool.map(lambda _: claim_form(member, seat), range(4)))
+    check(sorted(s for s, _ in sent) == [201, 409, 409, 409], "four proofs sent at once: one is accepted", str([code(r) for r in sent]))
+    check(code(claim_form(member, seat)) == (409, "CLAIM_PENDING"), "second proof for a seat is refused while one waits")
+    first = next(j["data"]["id"] for s, j in sent if s == 201)
+    call("POST", f"/payment-claims/{first}/reject", token=root)
+    s, j = claim_form(member, seat)
+    check(s == 201, "a new proof is accepted after a rejection", str(j))
+    call("POST", f"/payment-claims/{j['data']['id']}/confirm", token=root)
+    check(balance() == 0, "that proof pays the seat once", str(balance()))
+
+    _, seat = held_seat("Lunas")
+    c = claim_form(member, seat)[1]["data"]["id"]
+    check(call("POST", f"/join-requests/{seat['join_request_id']}/mark-paid", token=root)[0] == 200, "admin marks the seat paid while a proof waits")
+    before = call("GET", "/finance/summary", token=root)[1]["data"]["cash_in_idr"]
+    check(call("POST", f"/payment-claims/{c}/confirm", token=root)[1]["data"]["status"] == "confirmed", "admin confirms the proof as well")
+    check(balance() == 0, "no second credit for a seat marked paid", str(balance()))
+    check(call("GET", "/finance/summary", token=root)[1]["data"]["cash_in_idr"] == before, "cash in counts the payment once")
+
+    mid, seat = held_seat("Lunas batal")
+    c = claim_form(member, seat)[1]["data"]["id"]
+    call("POST", f"/join-requests/{seat['join_request_id']}/mark-paid", token=root)
+    call("POST", f"/matches/{mid}/cancel", token=root)
+    refunded = balance()
+    call("POST", f"/payment-claims/{c}/confirm", token=root)
+    check(refunded == 40000 and balance() == 40000, "cancelled match: refund only, no credit on top", str((refunded, balance())))
+    call("POST", "/donations", {"amount_idr": 40000}, token=member)
+
+    print("5. top-up claim, rejected")
     claim2 = claim_form(member, {"amount_idr": 25000, "method": "QRIS"})[1]["data"]["id"]
     check(call("POST", f"/payment-claims/{claim2}/reject", token=root)[1]["data"]["status"] == "rejected", "admin rejects")
     check(call("GET", "/wallets/me", token=member)[1]["data"]["balance_idr"] == 0, "rejected claim adds nothing")

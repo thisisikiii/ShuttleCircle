@@ -6,7 +6,7 @@ use crate::{
     auth::{Member, Role},
     error::*,
     notify::{notify, rupiah},
-    wallet, AppState,
+    settle, wallet, AppState,
 };
 use axum::{
     extract::{Multipart, Path, Query, State},
@@ -117,9 +117,15 @@ pub async fn claim(State(st): State<AppState>, m: Member, mut mp: Multipart) -> 
     let b = ClaimIn { amount_idr: amount, join_request_id: jr };
     let mut tx = st.db.begin().await?;
     if let Some(jr) = b.join_request_id {
-        let mine: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM join_requests WHERE id = $1 AND user_id = $2)").bind(jr).bind(m.id).fetch_one(&mut *tx).await?;
-        if !mine {
-            return Err(invalid("join_request_id", "Bukan permintaanmu"));
+        // The row lock makes two claims sent at once wait for each other, so only one can be pending.
+        let status: Option<String> = sqlx::query_scalar("SELECT status::text FROM join_requests WHERE id = $1 AND user_id = $2 FOR UPDATE").bind(jr).bind(m.id).fetch_optional(&mut *tx).await?;
+        let status = status.ok_or_else(|| invalid("join_request_id", "Bukan permintaanmu"))?;
+        if status == "confirmed" {
+            return Err(e409("ALREADY_PAID", "Kursi ini sudah lunas"));
+        }
+        let sent: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM payment_claims WHERE join_request_id = $1 AND status = 'pending')").bind(jr).fetch_one(&mut *tx).await?;
+        if sent {
+            return Err(e409("CLAIM_PENDING", "Bukti bayar untuk kursi ini sudah terkirim dan menunggu admin. Ganti buktinya di Status bayar."));
         }
     }
     let pending: i64 = sqlx::query_scalar("SELECT count(*) FROM payment_claims WHERE user_id = $1 AND status = 'pending'").bind(m.id).fetch_one(&mut *tx).await?;
@@ -177,12 +183,20 @@ pub async fn claims(State(st): State<AppState>, m: Member, Query(q): Query<Claim
 async fn decide(st: &AppState, m: &Member, id: Uuid, confirm: bool) -> R<Json<Value>> {
     m.need(Role::Admin)?;
     let mut tx = st.db.begin().await?;
-    let (user, amount, method, status): (Uuid, i64, String, String) =
-        sqlx::query_as("SELECT user_id, amount_idr, method, status::text FROM payment_claims WHERE id = $1 FOR UPDATE").bind(id).fetch_one(&mut *tx).await?;
+    let (user, amount, method, status, request): (Uuid, i64, String, String, Option<Uuid>) =
+        sqlx::query_as("SELECT user_id, amount_idr, method, status::text, join_request_id FROM payment_claims WHERE id = $1 FOR UPDATE").bind(id).fetch_one(&mut *tx).await?;
     if status != "pending" {
         return Err(e409("ALREADY_PROCESSED", "Konfirmasi ini sudah diproses"));
     }
-    let txn = if confirm {
+    // A seat marked paid by an admin (Tandai lunas) already counts this money: accept the proof, credit nothing.
+    // Held requests are locked first, in the order credit_in uses, so two decisions cannot deadlock.
+    settle::held(&mut *tx, user).await?;
+    let method_paid: Option<Option<String>> =
+        sqlx::query_scalar("SELECT payment_method::text FROM join_requests WHERE id = $1 FOR UPDATE").bind(request).fetch_optional(&mut *tx).await?;
+    let counted = method_paid.flatten().as_deref() == Some("cash");
+    let txn = if confirm && counted {
+        None
+    } else if confirm {
         Some(wallet::credit_in(&mut *tx, user, amount, &format!("Pembayaran {method} dikonfirmasi"), m.id).await?.0)
     } else {
         notify(&mut *tx, user, "payment_rejected", "Pembayaran belum diterima", &format!("Pembayaran {} lewat {method} belum ditemukan. Hubungi admin.", rupiah(amount))).await?;

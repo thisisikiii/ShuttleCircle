@@ -219,11 +219,11 @@ Manual payment (FR-22):
 | `GET /payment-info/qris` | Member | The QRIS image (`404` when not set) |
 | `POST /settings/qris` | Superadmin | Multipart `file`: JPEG, PNG or WebP, at most 3 MB; replaces the old image |
 | `PATCH /settings` | Superadmin (payment fields) | Also takes `pay_holder`, `pay_ewallet_number`, `pay_ewallet_names` (`""` clears) and `pay_banks` |
-| `POST /payment-claims` | Member | Multipart fields `amount_idr, method, join_request_id?, note?` and the required `file` (proof: JPEG, PNG or WebP, at most 5 MB) → `201 {id, status: "pending"}`. `422` without a proof image, `409 TOO_MANY_CLAIMS`. Admins and superadmins are notified in the app, by email and by WhatsApp (DEC-030) |
+| `POST /payment-claims` | Member | Multipart fields `amount_idr, method, join_request_id?, note?` and the required `file` (proof: JPEG, PNG or WebP, at most 5 MB) → `201 {id, status: "pending"}`. `422` without a proof image, `409 TOO_MANY_CLAIMS`, `409 CLAIM_PENDING` when a proof for that request is waiting, `409 ALREADY_PAID` when its seat is paid. Admins and superadmins are notified in the app, by email and by WhatsApp (DEC-030) |
 | `GET /payment-claims/{id}/proof` | Owner, Admin | The proof image; `404` for anyone else |
 | `POST /payment-claims/{id}/proof` | Owner | Multipart `file`: replaces the proof while the claim is pending; `409 ALREADY_PROCESSED` after a decision |
 | `GET /payment-claims?status=` | Member (own), Admin (all) | Newest first, 100 max; admins default to `pending`, `status=all` for every claim. Each claim has `has_proof` |
-| `POST /payment-claims/{id}/confirm` | Admin | Credits the wallet and settles held seats (AC-F5-M3) |
+| `POST /payment-claims/{id}/confirm` | Admin | Credits the wallet and settles held seats; no credit when the seat was already marked paid (AC-F5-M3) |
 | `POST /payment-claims/{id}/reject` | Admin | Notifies the member |
 
 The Midtrans endpoints (`/join-requests/{id}/pay`, `/wallets/me/topups`, `/webhooks/midtrans`) remain in the API but the web app no longer calls them (DEC-024).
