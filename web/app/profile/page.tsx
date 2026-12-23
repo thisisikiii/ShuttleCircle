@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useState } from "react";
 import { Alert, Button, ErrorAlert, Input, PageHeader, buttonClass } from "@/components/ui";
-import { api, useAct } from "@/lib/api";
+import { api, fieldErrors, useAct } from "@/lib/api";
 import { useMe } from "@/lib/session";
 import { t } from "@/lib/strings";
 import type { Member } from "@/lib/types";
@@ -63,7 +63,7 @@ function MemberProfile({ me }: { me: Member }) {
         }}
       >
         <Input label={t.auth.fullName} autoComplete="name" required value={name} onChange={(e) => setName(e.target.value)} />
-        <Input label={t.auth.whatsapp} type="tel" autoComplete="tel" value={whatsapp} onChange={(e) => setWhatsapp(e.target.value)} />
+        <Input label={t.auth.whatsapp} type="tel" autoComplete="tel" value={whatsapp} onChange={(e) => setWhatsapp(e.target.value)} error={fieldErrors(save.error).whatsapp_number} />
         {save.isError && <ErrorAlert error={save.error} />}
         {save.isSuccess && <p className="caption text-success">{t.profile.saved}</p>}
         <Button type="submit" disabled={save.isPending}>

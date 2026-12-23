@@ -1,4 +1,4 @@
-use crate::{error::*, notify::notify, settle, AppState};
+use crate::{error::*, notify::{notify, rupiah}, settle, AppState};
 use axum::{extract::State, Json};
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
@@ -86,7 +86,7 @@ pub async fn webhook(State(st): State<AppState>, Json(b): Json<Value>) -> R<Json
                     notify(&mut *tx, user, "late_payment", "Pembayaran masuk ke dompet", "Waktu tahan kursi sudah habis, jadi pembayaranmu disimpan sebagai saldo dompet.").await?;
                 }
             }
-            None => notify(&mut *tx, user, "topup_received", "Top-up berhasil", &format!("Saldo dompet bertambah Rp {amount}.")).await?,
+            None => notify(&mut *tx, user, "topup_received", "Top-up berhasil", &format!("Saldo dompet bertambah {}.", rupiah(amount))).await?,
         }
         for h in held.into_iter().filter(|h| Some(*h) != request) {
             settle::settle(&mut *tx, h, false).await?;

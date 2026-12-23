@@ -92,7 +92,7 @@ function Wallet({ me }: { me: Member }) {
         </form>
       </section>
 
-      <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_22rem]">
+      <div className="grid grid-cols-1 gap-8 lg:grid-cols-[minmax(0,1fr)_22rem]">
         <section>
           <h2 className="mb-3">{t.wallet.ledger}</h2>
           <Ledger path="/wallets/me/transactions" />

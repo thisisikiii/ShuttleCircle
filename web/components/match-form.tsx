@@ -239,7 +239,7 @@ function HostPicker({
 }) {
   const [term, setTerm] = useState("");
   const q = useQuery({
-    queryKey: ["users", term],
+    queryKey: ["host-search", term], // not "users": the member list caches pages under that key
     queryFn: () => api.get<User[]>(`/users?q=${encodeURIComponent(term)}`).then((r) => r.data),
     enabled: term.length >= 2,
     refetchInterval: false,

@@ -47,8 +47,8 @@ pub async fn list(State(st): State<AppState>, who: Ident, Query(q): Query<Calend
     // greatest/least ignore NULL, so a missing bound falls back to the window edge (AC-F2-01).
     let rows: Vec<Value> = sqlx::query_scalar(&format!(
         "SELECT {MATCH_JSON} FROM matches m JOIN users h ON h.id = m.host_id \
-         WHERE m.starts_at >= greatest($4::date::timestamptz, now() - interval '1 month') \
-           AND m.starts_at <= least(($5::date + 1)::timestamptz, now() + interval '3 months') \
+         WHERE m.starts_at >= greatest($4::date::timestamp AT TIME ZONE 'Asia/Jakarta', now() - interval '1 month') \
+           AND m.starts_at < least(($5::date + 1)::timestamp AT TIME ZONE 'Asia/Jakarta', now() + interval '3 months') \
          ORDER BY m.starts_at"
     ))
     .bind(user)
@@ -225,8 +225,12 @@ pub async fn update(State(st): State<AppState>, m: Member, Path(id): Path<Uuid>,
     if b.capacity.is_some_and(|c| (c as i64) < taken) {
         return Err(e409("CAPACITY_BELOW_TAKEN", "Kapasitas di bawah jumlah kursi terisi"));
     }
-    if taken > 0 && b.price_idr.is_some_and(|p| p != price) {
-        return Err(e409("PRICE_LOCKED", "Harga tidak bisa diubah setelah ada kursi terisi"));
+    if b.price_idr.is_some_and(|p| p != price) {
+        // AC-F3-04: a player who was asked to pay must not find another price at settlement.
+        let billed: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM join_requests WHERE match_id = $1 AND status IN ('awaiting_payment','confirmed'))").bind(id).fetch_one(&mut *tx).await?;
+        if billed {
+            return Err(e409("PRICE_LOCKED", "Harga tidak bisa diubah setelah ada pemain yang ditagih atau membayar"));
+        }
     }
     // An empty equipment_notes clears it.
     sqlx::query(
@@ -275,10 +279,11 @@ pub async fn cancel(State(st): State<AppState>, m: Member, Path(id): Path<Uuid>)
     .await?;
     for (req, user, status, paid) in &open {
         let Some(user) = *user else { continue };
-        if status == "confirmed" && *paid > 0 {
+        let refunded = status == "confirmed" && *paid > 0;
+        if refunded {
             settle::ledger(&mut *tx, user, *paid, "refund", None, Some(*req), Some("Pertandingan dibatalkan"), Some(m.id)).await?.ok_or_else(|| internal("wallet missing for refund"))?;
         }
-        notify(&mut *tx, user, "match_cancelled", "Pertandingan dibatalkan", &format!("{title} dibatalkan. Biaya yang sudah dibayar dikembalikan ke dompet.")).await?;
+        notify(&mut *tx, user, "match_cancelled", "Pertandingan dibatalkan", &format!("{title} dibatalkan.{}", if refunded { " Biaya yang sudah dibayar dikembalikan ke dompet." } else { "" })).await?;
     }
     sqlx::query("UPDATE rewards SET redeemed_request_id = NULL WHERE redeemed_request_id IN (SELECT id FROM join_requests WHERE match_id = $1)").bind(id).execute(&mut *tx).await?;
     sqlx::query("UPDATE join_requests SET status = 'cancelled', hold_expires_at = NULL, updated_at = now() WHERE match_id = $1 AND status IN ('pending','awaiting_payment','confirmed')")

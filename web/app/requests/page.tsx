@@ -67,7 +67,7 @@ export default function RequestsPage() {
                       <div
                         className={`mt-3 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border border-border bg-surface p-3 ${
                           r === held[0]
-                            ? "max-lg:fixed max-lg:inset-x-0 max-lg:bottom-[calc(3.5rem+env(safe-area-inset-bottom))] max-lg:z-10 max-lg:border-x-0"
+                            ? "max-lg:fixed max-lg:inset-x-0 max-lg:bottom-[calc(4rem+1px+env(safe-area-inset-bottom))] max-lg:z-10 max-lg:border-x-0"
                             : ""
                         }`}
                       >
@@ -110,7 +110,7 @@ export default function RequestsPage() {
                 ))}
               </ul>
               {/* room for the fixed payment bar on phones */}
-              {held.length > 0 && <div className="h-40 md:hidden" />}
+              {held.length > 0 && <div className="h-40 lg:hidden" />}
               {paying && <PayDialog amount={paying.price_idr} joinRequestId={paying.id} onClose={() => setPaying(null)} />}
             </>
           );

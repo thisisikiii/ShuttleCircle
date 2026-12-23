@@ -1,4 +1,4 @@
-use crate::{error::*, notify, requests, AppState};
+use crate::{error::*, notify, requests, whatsapp, AppState};
 use argon2::{
     password_hash::{rand_core::OsRng, PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
     Argon2,
@@ -239,6 +239,11 @@ pub(crate) fn valid_email(e: &str) -> bool {
         && !e.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
+/// True for a number that is given but cannot be reached; empty means none.
+fn bad_whatsapp(n: &Option<String>) -> bool {
+    n.as_deref().map(str::trim).is_some_and(|n| !n.is_empty() && whatsapp::chat_id(n).is_none())
+}
+
 #[derive(Deserialize)]
 pub struct RegisterIn {
     email: String,
@@ -258,6 +263,9 @@ pub async fn register(State(st): State<AppState>, h: HeaderMap, Json(b): Json<Re
     }
     if b.full_name.trim().is_empty() {
         f.insert("full_name".into(), "Nama wajib diisi".into());
+    }
+    if bad_whatsapp(&b.whatsapp_number) {
+        f.insert("whatsapp_number".into(), "Nomor WhatsApp tidak valid".into());
     }
     if !f.is_empty() {
         return Err(e422(Value::Object(f)));
@@ -441,6 +449,9 @@ pub struct MeIn {
 pub async fn update_me(State(st): State<AppState>, m: Member, Json(b): Json<MeIn>) -> R<StatusCode> {
     if b.full_name.as_deref().is_some_and(|n| n.trim().is_empty()) {
         return Err(invalid("full_name", "Nama wajib diisi"));
+    }
+    if bad_whatsapp(&b.whatsapp_number) {
+        return Err(invalid("whatsapp_number", "Nomor WhatsApp tidak valid"));
     }
     // An empty whatsapp_number clears it.
     sqlx::query("UPDATE users SET full_name = coalesce($2, full_name), whatsapp_number = nullif(coalesce($3, whatsapp_number), '') WHERE id = $1")

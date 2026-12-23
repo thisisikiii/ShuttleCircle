@@ -1,6 +1,6 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Button, Dialog, ErrorAlert, Input, Select, controlClass } from "@/components/ui";
 import { api, useAct } from "@/lib/api";
@@ -20,8 +20,12 @@ export function RotationSection({ matchId, manage }: { matchId: string; manage: 
     // players watch from their phones; the app polls (PRD §10), faster while a game's score is live
     refetchInterval: (query) => (query.state.data?.games.some((g) => g.status === "playing") ? 3_000 : 10_000),
   });
-  const act = useAct(({ method, path, body }: { method: "post" | "patch" | "del"; path: string; body?: unknown }) =>
-    method === "del" ? api.del(base + path) : api[method](base + path, body ?? {}),
+  const qc = useQueryClient();
+  const act = useAct(
+    ({ method, path, body }: { method: "post" | "patch" | "del"; path: string; body?: unknown }) =>
+      method === "del" ? api.del(base + path) : api[method](base + path, body ?? {}),
+    // Every change answers with the new board: show it now, so a slow refetch cannot invite a second tap for the same rally.
+    (res) => res.data && qc.setQueryData(["rotation", matchId], res.data as Rotation),
   );
   const run = (method: "post" | "patch" | "del", path: string, body?: unknown) => act.mutate({ method, path, body });
 
@@ -119,6 +123,7 @@ export function RotationSection({ matchId, manage }: { matchId: string; manage: 
             queue={queue}
             manage={manage}
             busy={act.isPending}
+            error={act.error}
             run={run}
           />
         ))}
@@ -164,6 +169,7 @@ function Court({
   queue,
   manage,
   busy,
+  error,
   run,
 }: {
   court: Rotation["courts"][number];
@@ -172,6 +178,7 @@ function Court({
   queue: RotationPlayer[];
   manage: boolean;
   busy: boolean;
+  error: unknown;
   run: Run;
 }) {
   const n = court.court;
@@ -291,7 +298,7 @@ function Court({
         />
       )}
       {playing && full && (
-        <ScoreScreen g={playing} court={n} byId={byId} manage={manage} busy={busy} run={run} onClose={() => setFull(false)} />
+        <ScoreScreen g={playing} court={n} byId={byId} manage={manage} busy={busy} error={error} run={run} onClose={() => setFull(false)} />
       )}
       {choosing && (
         <ManualDialog
@@ -405,6 +412,7 @@ function ScoreScreen({
   byId,
   manage,
   busy,
+  error,
   run,
   onClose,
 }: {
@@ -413,6 +421,7 @@ function ScoreScreen({
   byId: Map<string, RotationPlayer>;
   manage: boolean;
   busy: boolean;
+  error: unknown;
   run: Run;
   onClose: () => void;
 }) {
@@ -421,11 +430,18 @@ function ScoreScreen({
     let lock: { release: () => Promise<void> } | undefined;
     // iPhone Safari has no page full screen; the fixed overlay still covers the page there.
     document.documentElement.requestFullscreen?.().catch(() => {});
-    (navigator as Navigator & { wakeLock?: { request: (t: "screen") => Promise<{ release: () => Promise<void> }> } }).wakeLock
-      ?.request("screen")
-      .then((l) => (lock = l))
-      .catch(() => {});
+    const keepAwake = () => {
+      if (document.visibilityState !== "visible") return;
+      (navigator as Navigator & { wakeLock?: { request: (t: "screen") => Promise<{ release: () => Promise<void> }> } }).wakeLock
+        ?.request("screen")
+        .then((l) => (lock = l))
+        .catch(() => {});
+    };
+    keepAwake();
+    // the browser drops the lock when the host switches apps: ask again on return
+    document.addEventListener("visibilitychange", keepAwake);
     return () => {
+      document.removeEventListener("visibilitychange", keepAwake);
       if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
       lock?.release().catch(() => {});
     };
@@ -469,7 +485,7 @@ function ScoreScreen({
   return (
     <div className="fixed inset-0 z-50 flex flex-col bg-slate-950 text-white" role="region" aria-label={r.court(court)}>
       <div className="flex flex-wrap items-center gap-2 px-3 py-2">
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 flex-1 max-sm:basis-full">
           <p className="font-semibold">
             {r.court(court)} · {g.winner ? r.bestOf(g.best_of) : r.setNow(g.sets.length + 1)}
             {g.sets.length > 0 && <span className="mono ml-2 font-normal opacity-80">{setsText(g.sets)}</span>}
@@ -485,7 +501,12 @@ function ScoreScreen({
         )}
         <Button onClick={onClose}>{r.exitFullscreen}</Button>
       </div>
-      <div className="grid min-h-0 flex-1 grid-rows-2 landscape:grid-cols-2 landscape:grid-rows-1">
+      {!!error && (
+        <div className="bg-surface px-3">
+          <ErrorAlert error={error} />
+        </div>
+      )}
+      <div className="grid min-h-0 flex-1 grid-cols-1 grid-rows-2 landscape:grid-cols-2 landscape:grid-rows-1">
         {half("a")}
         {half("b")}
       </div>

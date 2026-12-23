@@ -34,21 +34,30 @@ const send = (method: string, path: string, body?: unknown) =>
     body: body === undefined || body instanceof FormData ? body : JSON.stringify(body),
   });
 
+// Tabs share the refresh cookie: a second tab must wait for the first one's new cookie, or it is refused.
+const oneTabAtATime = async (run: () => Promise<Response>) =>
+  navigator.locks ? await navigator.locks.request("sc-refresh", run) : await run();
+
 // One refresh at a time: the server revokes every token of the user when a rotated one is reused.
 function refreshToken() {
-  return (refreshing ??= send("POST", "/auth/refresh")
+  return (refreshing ??= oneTabAtATime(() => send("POST", "/auth/refresh"))
     .then(async (res) => {
+      // only the server's 401 ends the session; an outage must not sign the member out
+      if (!res.ok && res.status !== 401) throw new ApiError(res.status, "", "");
       token = res.ok ? (await res.json()).data.access_token : null;
       return res.ok;
     })
-    .catch(() => false)
     .finally(() => {
       refreshing = null;
     }));
 }
 
-/** Runs the refresh-cookie exchange once per page load. */
-export const bootSession = () => (boot ??= refreshToken());
+/** Runs the refresh-cookie exchange once per page load; again after a failed connection. */
+export const bootSession = () =>
+  (boot ??= refreshToken().catch((e) => {
+    boot = null;
+    throw e;
+  }));
 
 async function sendAuthed(method: string, path: string, body?: unknown) {
   const res = await send(method, path, body);
@@ -81,7 +90,8 @@ export async function fetchBlob(path: string) {
 
 export function errorText(e: unknown) {
   if (!(e instanceof ApiError)) return t.errors.network;
-  return (t.errors as Record<string, string>)[e.code] ?? (e.message || t.errors.generic);
+  const fields = Object.values(e.fields ?? {}).join(". "); // says what is wrong where the form has no field for it
+  return (t.errors as Record<string, string>)[e.code] ?? (fields || e.message || t.errors.generic);
 }
 
 export const fieldErrors = (e: unknown): Record<string, string> => (e instanceof ApiError && e.fields) || {};

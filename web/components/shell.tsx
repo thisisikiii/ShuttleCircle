@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { MeContext, atLeast, useMe, useMeQuery } from "@/lib/session";
+import { MeContext, atLeast, useMe, useMeQuery, useNextQuery } from "@/lib/session";
 import { t } from "@/lib/strings";
 import type { Me, Member, Role } from "@/lib/types";
 import { Empty, ErrorAlert, SkeletonRows, buttonClass } from "./ui";
@@ -60,9 +60,10 @@ function Centered({ children }: { children: ReactNode }) {
 /** Full-screen sign-in gateway (DESIGN.md §9): court backdrop, the form in a glass card, and the club guide. */
 function Gateway({ children }: { children: ReactNode }) {
   const pathname = usePathname();
+  const next = useNextQuery();
   const tabs = [
-    { href: "/login", label: t.auth.login, on: pathname === "/login" },
-    { href: "/register", label: t.auth.register, on: pathname === "/register" },
+    { href: `/login${next}`, label: t.auth.login, on: pathname === "/login" },
+    { href: `/register${next}`, label: t.auth.register, on: pathname === "/register" },
     { href: "/", label: t.guest.enter, on: !AUTH_ROUTES.includes(pathname) },
   ];
   return (
