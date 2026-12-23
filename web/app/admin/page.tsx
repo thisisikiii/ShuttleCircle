@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
 import { InviteForm } from "@/components/invite";
 import { Ledger } from "@/components/ledger";
-import { PaymentsTab } from "@/components/payment-admin";
+import { PaymentsTab, type SaveSettings } from "@/components/payment-admin";
 import { Guard } from "@/components/shell";
 import { Alert, Button, Checkbox, Chip, DataTable, Dialog, Empty, ErrorAlert, Input, Load, LoadMore, PageHeader, Select } from "@/components/ui";
 import { api, fieldErrors, useAct, usePaged } from "@/lib/api";
@@ -194,7 +194,7 @@ function FinanceDetail({ kind, label, range, onClose }: { kind: string; label: s
                 {rows.map((r, i) => (
                   <li key={i} className="flex items-start justify-between gap-3 py-2.5">
                     <div className="min-w-0">
-                      <p className="font-medium">{t.admin.categories[r.what as keyof typeof t.admin.categories] ?? r.what}</p>
+                      <p className="font-medium">{t.admin.categories[r.what as ExpenseCategory] ?? t.txnType[r.what as keyof typeof t.txnType] ?? r.what}</p>
                       <p className="caption text-muted">
                         {fmtDateTime(r.at)}
                         {r.who && ` · ${r.who}`}
@@ -461,22 +461,19 @@ function WhatsApp() {
 
 function SettingsForm({ isSuper }: { isSuper: boolean }) {
   const q = useQuery({ queryKey: ["settings"], queryFn: () => api.get<Settings>("/settings").then((r) => r.data) });
-  return <Load q={q}>{(s) => <SettingsFields key={JSON.stringify(s)} s={s} isSuper={isSuper} />}</Load>;
+  // lives here because the fields remount with the saved values, which would drop the confirmation
+  const save = useAct((body: Partial<Settings>) => api.patch("/settings", body));
+  return <Load q={q}>{(s) => <SettingsFields key={JSON.stringify(s)} s={s} isSuper={isSuper} save={save} />}</Load>;
 }
 
-function SettingsFields({ s, isSuper }: { s: Settings; isSuper: boolean }) {
+function SettingsFields({ s, isSuper, save }: { s: Settings; isSuper: boolean; save: SaveSettings }) {
   const [reward, setReward] = useState(s.reward_enabled);
   const [price, setPrice] = useState(String(s.membership_price_idr ?? 0));
   const [minTopup, setMinTopup] = useState(String(s.min_topup_idr));
-  const save = useAct(() =>
-    api.patch("/settings", {
-      reward_enabled: reward,
-      ...(isSuper && { membership_price_idr: Number(price), min_topup_idr: Number(minTopup) }),
-    }),
-  );
   const errors = fieldErrors(save.error);
+  const values = { reward_enabled: reward, ...(isSuper && { membership_price_idr: Number(price), min_topup_idr: Number(minTopup) }) };
   return (
-    <form onSubmit={submit(() => save.mutate())} className="max-w-[640px] space-y-4">
+    <form onSubmit={submit(() => save.mutate(values))} className="max-w-[640px] space-y-4">
       <Checkbox label={t.admin.rewardEnabled} checked={reward} onChange={(e) => setReward(e.target.checked)} />
       {isSuper && (
         <>

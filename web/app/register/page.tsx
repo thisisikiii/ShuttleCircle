@@ -4,12 +4,13 @@ import Link from "next/link";
 import { useState } from "react";
 import { Button, ErrorAlert, Input, buttonClass } from "@/components/ui";
 import { api, fieldErrors, useAct } from "@/lib/api";
-import { useFeatures, useSignIn } from "@/lib/session";
+import { useFeatures, useNextQuery, useSignIn } from "@/lib/session";
 import { t } from "@/lib/strings";
 
 export default function RegisterPage() {
   const signIn = useSignIn();
   const features = useFeatures();
+  const next = useNextQuery();
   const [f, setF] = useState({ email: "", password: "", full_name: "", whatsapp_number: "" });
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
   const register = useAct(
@@ -40,7 +41,7 @@ export default function RegisterPage() {
           onChange={set("password")}
           error={errors.password}
         />
-        <Input label={t.auth.whatsapp} type="tel" autoComplete="tel" value={f.whatsapp_number} onChange={set("whatsapp_number")} />
+        <Input label={t.auth.whatsapp} type="tel" autoComplete="tel" value={f.whatsapp_number} onChange={set("whatsapp_number")} error={errors.whatsapp_number} />
         {register.isError && <ErrorAlert error={register.error} />}
         <Button type="submit" variant="primary" className="w-full" disabled={register.isPending}>
           {t.auth.register}
@@ -53,7 +54,7 @@ export default function RegisterPage() {
       )}
       <p className="mt-6 border-t border-border pt-4 text-muted">
         {t.auth.haveAccount}{" "}
-        <Link href="/login" className="link">
+        <Link href={`/login${next}`} className="link">
           {t.auth.login}
         </Link>
       </p>

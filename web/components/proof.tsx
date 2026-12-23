@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Button, Dialog, ErrorAlert, buttonClass } from "@/components/ui";
+import { Alert, Button, Dialog, ErrorAlert, buttonClass } from "@/components/ui";
 import { api, fetchBlob, useAct } from "@/lib/api";
 import { t } from "@/lib/strings";
 import type { PaymentClaim } from "@/lib/types";
@@ -12,8 +12,10 @@ export const PROOF_TYPES = "image/jpeg,image/png,image/webp";
 export function ProofButton({ claim }: { claim: PaymentClaim }) {
   const [open, setOpen] = useState(false);
   const [url, setUrl] = useState<string>();
+  const [failed, setFailed] = useState(false);
   useEffect(() => {
     if (!open) return;
+    setFailed(false);
     let objectUrl: string | undefined;
     let cancelled = false;
     fetchBlob(`/payment-claims/${claim.id}/proof`)
@@ -22,7 +24,7 @@ export function ProofButton({ claim }: { claim: PaymentClaim }) {
         objectUrl = URL.createObjectURL(blob);
         setUrl(objectUrl);
       })
-      .catch(() => setUrl(undefined));
+      .catch(() => !cancelled && setFailed(true));
     return () => {
       cancelled = true;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
@@ -36,6 +38,8 @@ export function ProofButton({ claim }: { claim: PaymentClaim }) {
       <Dialog open={open} onClose={() => setOpen(false)} title={t.payments.proofTitle(claim.user.full_name)}>
         {url ? (
           <img src={url} alt={t.payments.proofAlt} className="mx-auto max-h-[70dvh] w-full rounded-2xl object-contain" />
+        ) : failed ? (
+          <Alert>{t.payments.proofFailed}</Alert>
         ) : (
           <p role="status" className="text-muted">
             {t.common.loading}

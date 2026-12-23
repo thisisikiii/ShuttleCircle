@@ -153,7 +153,11 @@ function JoinBox({ m }: { m: MatchDetail }) {
   const [note, setNote] = useState("");
   const join = useAct(() => api.post(`/matches/${m.id}/join-requests`, note.trim() ? { note: note.trim() } : {}));
 
-  if (m.my_request) {
+  // A match under way still takes requests (late join); the host or an admin approves them.
+  const takesRequests = m.status === "scheduled" || m.status === "ongoing";
+  // After a rejection, a withdrawal or an expired hold the player may ask again (FEATURES.md §2, AC-F4-05).
+  const over = m.my_request && ["rejected", "cancelled", "expired"].includes(m.my_request.status);
+  if (m.my_request && !(over && takesRequests)) {
     return (
       <>
         <h3>{t.match.yourRequest}</h3>
@@ -169,8 +173,7 @@ function JoinBox({ m }: { m: MatchDetail }) {
       </>
     );
   }
-  // A match under way still takes requests (late join); the host or an admin approves them.
-  if (m.status !== "scheduled" && m.status !== "ongoing") return <p className="text-muted">{t.match.closed}</p>;
+  if (!takesRequests) return <p className="text-muted">{t.match.closed}</p>;
   const full = m.seats_taken >= m.capacity;
   // DEC-027: joining needs an account; signed-out visitors go to register and come back here.
   if (me.kind !== "member") {
@@ -199,6 +202,11 @@ function JoinBox({ m }: { m: MatchDetail }) {
       }}
     >
       <h3>{t.match.joinTitle}</h3>
+      {m.my_request && (
+        <p className="flex flex-wrap items-center gap-2 text-muted">
+          {t.match.lastRequest} <Chip status={m.my_request.status} />
+        </p>
+      )}
       {m.status === "ongoing" && <p className="text-muted">{t.match.lateNote}</p>}
       {full && <p className="text-muted">{t.match.fullNote}</p>}
       <Input label={t.match.note} value={note} onChange={(e) => setNote(e.target.value)} maxLength={200} />
@@ -221,6 +229,7 @@ function Roster({ m, editable }: { m: MatchDetail; editable: boolean }) {
         games_played: Number(games[r.join_request_id] ?? r.games_played ?? 0),
       })),
     ),
+    () => setGames({}), // saved: follow the server again, or a later finished game would not show
   );
   return (
     <section>

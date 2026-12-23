@@ -52,8 +52,9 @@ Every release goes to https://dev.shuttlecircle.personifinn.site first for manua
 ```sh
 cd deploy                   # .env: DOMAIN=localhost, MIDTRANS_SERVER_KEY=<any test value>, RATE_LIMIT_PER_MIN=1000
 docker compose -f compose.yaml -f test/compose.test.yaml up -d --build
-python3 test/e2e.py         # 124 API checks through Caddy
+python3 test/e2e.py         # 121 API checks through Caddy
 node test/ui_smoke.cjs      # needs playwright-core and Chromium
+NODE_TLS_REJECT_UNAUTHORIZED=0 node test/modes_check.cjs     # every role, page and screen size, desktop and mobile
 python3 test/payment_check.py                                 # manual payment: details, QRIS, claims (sandbox, before seeding)
 python3 test/mark_paid_check.py                               # admin marks a held or expired seat paid (safe on dev)
 python3 test/finance_check.py                                 # finance dashboard endpoints and Excel report

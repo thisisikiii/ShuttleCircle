@@ -4,12 +4,13 @@ import Link from "next/link";
 import { useState } from "react";
 import { Button, ErrorAlert, Input, buttonClass } from "@/components/ui";
 import { api, useAct } from "@/lib/api";
-import { useFeatures, useSignIn } from "@/lib/session";
+import { useFeatures, useNextQuery, useSignIn } from "@/lib/session";
 import { t } from "@/lib/strings";
 
 export default function LoginPage() {
   const signIn = useSignIn();
   const features = useFeatures();
+  const next = useNextQuery();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const login = useAct(
@@ -55,7 +56,7 @@ export default function LoginPage() {
           </>
         )}
         {t.auth.noAccount}{" "}
-        <Link href="/register" className="link">
+        <Link href={`/register${next}`} className="link">
           {t.auth.register}
         </Link>
       </p>

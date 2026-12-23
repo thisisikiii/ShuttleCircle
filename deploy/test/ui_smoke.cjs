@@ -83,7 +83,7 @@ const PAGES = ["/", "/requests", "/approvals", "/wallet", "/payments", "/history
     const info = await bar.evaluate((n) => {
       const on = n.querySelector("[aria-current]").getBoundingClientRect();
       const b = n.getBoundingClientRect();
-      return { links: n.querySelectorAll("a").length, scrolls: n.scrollWidth > n.clientWidth, activeVisible: on.left >= b.left && on.right <= b.right, left: b.left, right: b.right, vw: innerWidth };
+      return { links: n.querySelectorAll("a").length, scrolls: n.scrollWidth > n.clientWidth, activeVisible: on.left >= b.left && on.right <= b.right, left: b.left, right: b.right, vw: document.documentElement.clientWidth };
     });
     if (info.links !== 9) problems.push(`${label}: tab bar has ${info.links} of 9 pages`);
     if (!info.activeVisible) problems.push(`${label}: current page not visible in the tab bar`);
@@ -145,7 +145,7 @@ const PAGES = ["/", "/requests", "/approvals", "/wallet", "/payments", "/history
   await menu.getByRole("link", { name: "Admin" }).click();
   await page.getByRole("tab", { name: "Pengaturan" }).waitFor();
   for (const tab of ["Keuangan", "Pembayaran", "Anggota", "Undang", "WhatsApp", "Pengaturan"]) {
-    const box = await page.getByRole("tab", { name: tab }).boundingBox();
+    const box = await page.getByRole("tab", { name: tab, exact: true }).boundingBox();
     if (!box || box.x < 0 || box.x + box.width > 375) problems.push(`phone admin tab ${tab} not fully visible`);
   }
   // Finance block opens its transactions.

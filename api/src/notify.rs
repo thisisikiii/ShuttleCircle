@@ -15,6 +15,18 @@ use serde_json::{json, Value};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
+/// 40000 as "Rp 40.000", for message text.
+pub fn rupiah(n: i64) -> String {
+    let d = n.unsigned_abs().to_string();
+    let groups: Vec<&str> = d.as_bytes().rchunks(3).rev().map(|c| std::str::from_utf8(c).unwrap_or_default()).collect();
+    format!("{}Rp {}", if n < 0 { "-" } else { "" }, groups.join("."))
+}
+
+#[test]
+fn rupiah_groups_thousands() {
+    assert_eq!([rupiah(0), rupiah(999), rupiah(40000), rupiah(-1234567)], ["Rp 0", "Rp 999", "Rp 40.000", "-Rp 1.234.567"]);
+}
+
 /// Writes one notification row. Call inside the transaction of the event (AC-F9-03);
 /// the worker emails it later. Title and body are final Indonesian text.
 pub async fn notify(c: &mut PgConnection, user: Uuid, kind: &str, title: &str, body: &str) -> sqlx::Result<()> {

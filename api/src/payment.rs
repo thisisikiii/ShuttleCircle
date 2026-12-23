@@ -5,7 +5,7 @@
 use crate::{
     auth::{Member, Role},
     error::*,
-    notify::notify,
+    notify::{notify, rupiah},
     wallet, AppState,
 };
 use axum::{
@@ -139,7 +139,7 @@ pub async fn claim(State(st): State<AppState>, m: Member, mut mp: Multipart) -> 
     let (name,): (String,) = sqlx::query_as("SELECT full_name FROM users WHERE id = $1").bind(m.id).fetch_one(&mut *tx).await?;
     let admins: Vec<Uuid> = sqlx::query_scalar("SELECT id FROM users WHERE role IN ('admin','superadmin') AND status = 'active'").fetch_all(&mut *tx).await?;
     for a in admins {
-        notify(&mut *tx, a, "payment_claim", "Konfirmasi pembayaran", &format!("{name} membayar Rp {} lewat {method} dan mengunggah bukti bayar. Cek mutasi lalu konfirmasi di Admin > Pembayaran.", b.amount_idr)).await?;
+        notify(&mut *tx, a, "payment_claim", "Konfirmasi pembayaran", &format!("{name} membayar {} lewat {method} dan mengunggah bukti bayar. Cek mutasi lalu konfirmasi di Admin > Pembayaran.", rupiah(b.amount_idr))).await?;
     }
     tx.commit().await?;
     Ok((StatusCode::CREATED, ok(json!({"id": id, "status": "pending"}))))
@@ -185,7 +185,7 @@ async fn decide(st: &AppState, m: &Member, id: Uuid, confirm: bool) -> R<Json<Va
     let txn = if confirm {
         Some(wallet::credit_in(&mut *tx, user, amount, &format!("Pembayaran {method} dikonfirmasi"), m.id).await?.0)
     } else {
-        notify(&mut *tx, user, "payment_rejected", "Pembayaran belum diterima", &format!("Pembayaran Rp {amount} lewat {method} belum ditemukan. Hubungi admin.")).await?;
+        notify(&mut *tx, user, "payment_rejected", "Pembayaran belum diterima", &format!("Pembayaran {} lewat {method} belum ditemukan. Hubungi admin.", rupiah(amount))).await?;
         None
     };
     sqlx::query("UPDATE payment_claims SET status = $2::claim_status, decided_by = $3, decided_at = now(), wallet_txn_id = $4 WHERE id = $1")

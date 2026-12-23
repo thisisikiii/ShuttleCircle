@@ -11,6 +11,7 @@ import { t } from "@/lib/strings";
 import type { Bank, PaymentClaim, Settings } from "@/lib/types";
 
 const p = t.payments;
+export type SaveSettings = ReturnType<typeof useAct<Partial<Settings>>>;
 
 /** Admin > Pembayaran: claims to confirm, then (superadmin) the payment details members see. */
 export function PaymentsTab({ isSuper }: { isSuper: boolean }) {
@@ -64,23 +65,18 @@ export function PaymentsTab({ isSuper }: { isSuper: boolean }) {
 
 function PaymentSettings() {
   const q = useQuery({ queryKey: ["settings"], queryFn: () => api.get<Settings>("/settings").then((r) => r.data) });
-  return <Load q={q}>{(s) => <PaymentFields key={JSON.stringify(s)} s={s} />}</Load>;
+  // lives here because the fields remount with the saved values, which would drop the confirmation
+  const save = useAct((body: Partial<Settings>) => api.patch("/settings", body));
+  // a new QRIS image must not remount the form: that would throw away what is being typed
+  return <Load q={q}>{(s) => <PaymentFields key={JSON.stringify({ ...s, pay_qris_path: null })} s={s} save={save} />}</Load>;
 }
 
-function PaymentFields({ s }: { s: Settings }) {
+function PaymentFields({ s, save }: { s: Settings; save: SaveSettings }) {
   const [holder, setHolder] = useState(s.pay_holder ?? "");
   const [number, setNumber] = useState(s.pay_ewallet_number ?? "");
   const [names, setNames] = useState(s.pay_ewallet_names ?? "");
   const [banks, setBanks] = useState<Bank[]>(s.pay_banks);
   const [qrisVersion, setQrisVersion] = useState(0);
-  const save = useAct(() =>
-    api.patch("/settings", {
-      pay_holder: holder,
-      pay_ewallet_number: number.replace(/\D/g, ""),
-      pay_ewallet_names: names,
-      pay_banks: banks.filter((b) => b.bank.trim() || b.number.trim()).map((b) => ({ bank: b.bank, number: b.number.replace(/\D/g, "") })),
-    }),
-  );
   const upload = useAct(
     (file: File) => {
       const form = new FormData();
@@ -118,7 +114,12 @@ function PaymentFields({ s }: { s: Settings }) {
         className="mt-6 space-y-4"
         onSubmit={(e) => {
           e.preventDefault();
-          save.mutate();
+          save.mutate({
+            pay_holder: holder,
+            pay_ewallet_number: number.replace(/\D/g, ""),
+            pay_ewallet_names: names,
+            pay_banks: banks.filter((b) => b.bank.trim() || b.number.trim()).map((b) => ({ bank: b.bank, number: b.number.replace(/\D/g, "") })),
+          });
         }}
       >
         <Input label={p.ewalletNumber} inputMode="numeric" value={number} onChange={(e) => setNumber(e.target.value)} error={errors.pay_ewallet_number} />

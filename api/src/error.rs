@@ -57,6 +57,8 @@ impl From<sqlx::Error> for AppError {
         match &e {
             sqlx::Error::RowNotFound => e404(),
             sqlx::Error::Database(d) if d.is_unique_violation() => e409("CONFLICT", "Sudah ada"),
+            // class 22: a value the database cannot read, such as a bad cursor or a number out of range
+            sqlx::Error::Database(d) if d.code().is_some_and(|c| c.starts_with("22")) => err(StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION", "Data tidak valid"),
             _ => internal(e),
         }
     }

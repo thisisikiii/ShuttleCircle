@@ -181,42 +181,34 @@ check(host.call("PATCH", f"/matches/{m_root}", {"title": "x"})[0] == 403, "host 
 check(root.call("PATCH", f"/matches/{m_root}", {"host_id": ana.id})[0] == 422, "plain member cannot be made host")
 cal = ana.data("GET", "/matches?from=2000-01-01&to=2100-01-01")
 mine = next(m for m in cal if m["id"] == m1)
-check(mine["status"] == "scheduled" and mine["seats_taken"] == 0 and "court_cost_per_hour_idr" in mine and mine["court_cost_per_hour_idr"] is None, "calendar item; court cost hidden from members")
+check(mine["status"] == "scheduled" and mine["seats_taken"] == 0 and mine.get("court_cost_per_hour_idr") is None, "calendar item; court cost hidden from members")
 far = psql("SELECT count(*) FROM matches WHERE starts_at > now() + interval '3 months' OR starts_at < now() - interval '1 month'")
 check(all(m["status"] in ("scheduled", "ongoing", "completed", "cancelled") for m in cal), f"calendar clamped (out-of-window rows in db: {far})")
 
-print("4. guest request, approval, conversion, gateway payment")
-guest = Actor("guest")
-check(guest.call("POST", "/auth/guest", {"nickname": "G"})[0] == 422, "nickname too short rejected")
-check(guest.call("POST", "/auth/guest", {"nickname": "Gilang"})[0] == 200 and "sc_guest" in guest.cookies, "guest cookie issued")
-check(guest.data("GET", "/me") == {"kind": "guest", "nickname": "Gilang"}, "guest /me")
-s, j = guest.request(m1)
-check(s == 201 and j["data"]["status"] == "pending" and j["data"]["player"]["kind"] == "guest", "guest request pending")
+print("4. members only, request, approval, gateway payment")
+check(Actor("anon").request(m1)[0] == 401, "no request without an account (DEC-027)")
+gilang = Actor("gilang").register()
+s, j = gilang.request(m1)
+check(s == 201 and j["data"]["status"] == "pending" and j["data"]["player"]["kind"] == "member", "member request pending")
 g_req = j["data"]["id"]
-check(code(guest.request(m1)) == (409, "DUPLICATE_REQUEST"), "duplicate request rejected")
+check(code(gilang.request(m1)) == (409, "DUPLICATE_REQUEST"), "duplicate request rejected")
 check(ana.call("POST", f"/join-requests/{g_req}/approve")[0] == 403, "member cannot approve")
 check(any(r["id"] == g_req for r in host.data("GET", "/join-requests?status=pending")), "request appears in host queue")
 appr = host.data("POST", f"/join-requests/{g_req}/approve")
-check(appr["status"] == "awaiting_payment" and appr["conversion_required"] and appr["hold_expires_at"], "approved guest is held, conversion required")
+check(appr["status"] == "awaiting_payment" and not appr["conversion_required"] and appr["hold_expires_at"], "approved without balance: seat held")
 check(code(host.call("POST", f"/join-requests/{g_req}/approve")) == (409, "ALREADY_PROCESSED"), "second approval is 409")
-check(code(guest.call("POST", f"/join-requests/{g_req}/pay")) == (403, "CONVERSION_REQUIRED"), "guest cannot pay (DEC-004)")
-guest.name = "gilang"
-guest.register()
-check("sc_guest" not in guest.cookies, "guest cookie cleared on conversion")
-linked = guest.my_request(g_req)
-check(linked["player"]["kind"] == "member" and not linked["conversion_required"], "request linked to new account")
-pay = guest.data("POST", f"/join-requests/{g_req}/pay")
+pay = gilang.data("POST", f"/join-requests/{g_req}/pay")
 check(pay["status"] == "awaiting_payment" and pay["payment"]["amount_idr"] == 50000 and pay["payment"]["redirect_url"], "pay returns Snap payment")
-again = guest.data("POST", f"/join-requests/{g_req}/pay")
+again = gilang.data("POST", f"/join-requests/{g_req}/pay")
 check(again["payment"]["id"] == pay["payment"]["id"], "pending payment is reused")
 pid = pay["payment"]["id"]
 check(code(webhook(pid, 50000, key="wrong")) == (403, "BAD_SIGNATURE"), "webhook bad signature rejected")
 check(code(webhook(pid, 40000)) == (409, "AMOUNT_MISMATCH"), "webhook amount mismatch rejected")
 check(webhook(pid, 50000)[0] == 200, "webhook settlement accepted")
-done = guest.my_request(g_req)
+done = gilang.my_request(g_req)
 check(done["status"] == "confirmed" and done["payment_method"] == "gateway", "seat confirmed via gateway")
-check(guest.balance() == 0 and sorted(t["amount_idr"] for t in guest.data("GET", "/wallets/me/transactions")) == [-50000, 50000], "gateway money passed through the ledger")
-check(webhook(pid, 50000)[0] == 200 and guest.balance() == 0 and len(guest.data("GET", "/wallets/me/transactions")) == 2, "duplicate webhook is idempotent")
+check(gilang.balance() == 0 and sorted(t["amount_idr"] for t in gilang.data("GET", "/wallets/me/transactions")) == [-50000, 50000], "gateway money passed through the ledger")
+check(webhook(pid, 50000)[0] == 200 and gilang.balance() == 0 and len(gilang.data("GET", "/wallets/me/transactions")) == 2, "duplicate webhook is idempotent")
 
 print("5. wallet: manual credit and auto-deduct")
 check(ana.call("POST", f"/wallets/{ana.id}/credits", {"amount_idr": 100000, "note": "x"})[0] == 403, "member cannot credit")
@@ -238,27 +230,28 @@ check(webhook(j["data"]["payment"]["id"], 20000)[0] == 200 and ana.balance() == 
 
 print("6. capacity under concurrency")
 b_req = budi.request(m1)[1]["data"]["id"]
-check(code(host.call("POST", f"/join-requests/{b_req}/approve")) == (409, "MATCH_FULL"), "approval on full match is 409")
+check(code(host.call("POST", f"/join-requests/{b_req}/approve")) == (403, "ADMIN_ONLY"), "host cannot approve on a full match (DEC-029)")
 m2 = new_match(host, capacity=1)[1]["data"]["id"]
 reqs = [budi.request(m2)[1]["data"]["id"], citra.request(m2)[1]["data"]["id"]]
 results = []
 threads = [threading.Thread(target=lambda r=r: results.append(host.call("POST", f"/join-requests/{r}/approve")[0])) for r in reqs]
 [t.start() for t in threads]
 [t.join() for t in threads]
-check(sorted(results) == [200, 409], "two parallel approvals for the last seat: exactly one wins", str(results))
-check(host.data("GET", f"/matches/{m2}")["seats_taken"] == 1, "seats taken equals capacity")
+check(results == [200, 200], "two parallel approvals for the last seat both open a payment window (DEC-028)", str(results))
+check(host.data("GET", f"/matches/{m2}")["seats_taken"] == 0, "unpaid approvals hold no seat")
 check(host.call("PATCH", f"/matches/{m2}", {"capacity": 0})[0] == 422 and code(host.call("PATCH", f"/matches/{m1}", {"capacity": 1})) == (409, "CAPACITY_BELOW_TAKEN"), "capacity cannot drop below seats taken")
 check(code(host.call("PATCH", f"/matches/{m1}", {"price_idr": 1})) == (409, "PRICE_LOCKED"), "price locked once seats are taken")
 
 print("7. manual credit settles a held seat")
-# Whoever won the race for the last seat holds it unpaid.
-winner, held = (budi, reqs[0]) if budi.my_request(reqs[0])["status"] == "awaiting_payment" else (citra, reqs[1])
-root.data("POST", f"/wallets/{winner.id}/credits", {"amount_idr": 50000, "note": "tunai"})
-check(winner.my_request(held)["status"] == "confirmed" and winner.balance() == 0, "credit confirms the held seat at once")
+for player, held in ((budi, reqs[0]), (citra, reqs[1])):
+    root.data("POST", f"/wallets/{player.id}/credits", {"amount_idr": 50000, "note": "tunai"})
+    check(player.my_request(held)["status"] == "confirmed" and player.balance() == 0, f"credit confirms the held seat of {player.name} at once")
+grown = host.data("GET", f"/matches/{m2}")
+check(grown["seats_taken"] == 2 and grown["capacity"] == 2, "a full match grows by one for a player who pays (DEC-028)")
 
 print("8. hold expiry, late payment, re-approval (waits for the worker)")
 m3 = new_match(host)[1]["data"]["id"]
-loser = citra if winner is budi else budi
+loser = citra
 l_req = loser.request(m3)[1]["data"]["id"]
 check(host.data("POST", f"/join-requests/{l_req}/approve")["status"] == "awaiting_payment", "no balance: seat held")
 late_pid = loser.data("POST", f"/join-requests/{l_req}/pay")["payment"]["id"]
@@ -367,6 +360,7 @@ root.data("POST", f"/wallets/{ana.id}/credits", {"amount_idr": 7000, "note": "tu
 fin2 = root.data("GET", "/finance/summary")
 check(fin2["cash_in_idr"] == fin1["cash_in_idr"] + 7000 and fin2["member_balance_idr"] == fin1["member_balance_idr"] + 7000, "manual credit counted as cash in")
 db_fee = int(psql("SELECT coalesce(-sum(amount_idr), 0) FROM wallet_txns WHERE txn_type IN ('match_payment','refund') AND created_at >= date_trunc('month', now() AT TIME ZONE 'Asia/Jakarta') AT TIME ZONE 'Asia/Jakarta'"))
+db_fee += int(psql("SELECT coalesce(sum(paid_idr), 0) FROM join_requests WHERE payment_method = 'cash' AND paid_at >= date_trunc('month', now() AT TIME ZONE 'Asia/Jakarta') AT TIME ZONE 'Asia/Jakarta'"))
 check(fin2["fee_income_idr"] == db_fee and fin2["donation_idr"] >= 10000 and fin2["membership_income_idr"] >= 150000, "fee, donation and membership income reported")
 check(root.call("DELETE", f"/expenses/{j['data']['id']}")[0] == 204, "expense deleted")
 found = root.data("GET", f"/users?q={ana.email}")

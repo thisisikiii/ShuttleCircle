@@ -1,7 +1,7 @@
 use crate::{
     auth::{Member, Role},
     error::*,
-    notify::notify,
+    notify::{notify, rupiah},
     payments, settle, AppState,
 };
 use axum::{
@@ -64,7 +64,7 @@ impl AmountIn {
 pub async fn topup(State(st): State<AppState>, m: Member, Json(b): Json<AmountIn>) -> R<(StatusCode, Json<Value>)> {
     let min: i64 = sqlx::query_scalar("SELECT min_topup_idr FROM settings").fetch_one(&st.db).await?;
     if b.amount_idr < min {
-        return Err(invalid("amount_idr", &format!("Minimal top-up Rp {min}")));
+        return Err(invalid("amount_idr", &format!("Minimal top-up {}", rupiah(min))));
     }
     // No ledger entry here: the wallet is credited only by the settlement webhook (AC-F6-02).
     let payment = payments::create_snap(&st, m.id, "topup", None, b.amount_idr, Utc::now() + Duration::hours(24)).await?;
@@ -89,7 +89,7 @@ pub async fn credit(State(st): State<AppState>, m: Member, Path(user): Path<Uuid
 pub async fn credit_in(c: &mut sqlx::PgConnection, user: Uuid, amount: i64, note: &str, actor: Uuid) -> R<(Uuid, i64)> {
     let held = settle::held(&mut *c, user).await?;
     let (txn, _) = settle::ledger(&mut *c, user, amount, "manual_credit", None, None, Some(note), Some(actor)).await?.ok_or_else(e404)?;
-    notify(&mut *c, user, "manual_credit", "Saldo ditambahkan admin", &format!("Dompetmu dikredit Rp {amount}.")).await?;
+    notify(&mut *c, user, "manual_credit", "Saldo ditambahkan admin", &format!("Dompetmu dikredit {}.", rupiah(amount))).await?;
     for h in held {
         settle::settle(&mut *c, h, false).await?;
     }

@@ -2,7 +2,7 @@
 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
-import { createContext, useContext } from "react";
+import { createContext, useContext, useEffect, useState } from "react";
 import { ApiError, api, bootSession, setToken } from "./api";
 import type { Health, Me, Role } from "./types";
 
@@ -40,6 +40,16 @@ export function useFeatures() {
     staleTime: Infinity,
     refetchInterval: false,
   }).data?.features;
+}
+
+/** The `?next=…` of this sign-in page, for links to the other sign-in pages: the way back must survive the switch. */
+export function useNextQuery() {
+  const [query, setQuery] = useState("");
+  useEffect(() => {
+    const next = new URLSearchParams(window.location.search).get("next");
+    if (next) setQuery(`?next=${encodeURIComponent(next)}`);
+  }, []);
+  return query;
 }
 
 /** Stores a fresh access token and continues to `?next=` (same-site paths only) or the calendar. */

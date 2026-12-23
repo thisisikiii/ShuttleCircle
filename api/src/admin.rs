@@ -177,6 +177,7 @@ pub async fn finance(State(st): State<AppState>, m: Member, Query(q): Query<Rang
     Ok(ok(summary(&st, &q).await?))
 }
 
+/// Cash seats count whatever their status now: a cancelled match refunds to the wallet, the cash stays with the club.
 async fn summary(st: &AppState, q: &RangeQ) -> R<Value> {
     let v: Value = sqlx::query_scalar(
         "WITH d AS (SELECT coalesce($1::date, date_trunc('month', now() AT TIME ZONE 'Asia/Jakarta')::date) AS d1, \
@@ -184,7 +185,7 @@ async fn summary(st: &AppState, q: &RangeQ) -> R<Value> {
               r AS (SELECT d1, d2, d1::timestamp AT TIME ZONE 'Asia/Jakarta' AS a, (d2 + 1)::timestamp AT TIME ZONE 'Asia/Jakarta' AS b FROM d), \
               t AS (SELECT txn_type, sum(amount_idr) AS s FROM wallet_txns, r WHERE created_at >= r.a AND created_at < r.b GROUP BY 1), \
               k AS (SELECT coalesce(sum(paid_idr), 0) AS s FROM join_requests, r \
-                    WHERE payment_method = 'cash' AND status = 'confirmed' AND paid_at >= r.a AND paid_at < r.b) \
+                    WHERE payment_method = 'cash' AND paid_at >= r.a AND paid_at < r.b) \
          SELECT jsonb_build_object( \
            'from', r.d1, 'to', r.d2, \
            'cash_in_idr', coalesce((SELECT sum(s) FROM t WHERE txn_type IN ('topup','manual_credit')), 0) + (SELECT s FROM k), \
@@ -232,7 +233,7 @@ pub async fn finance_details(State(st): State<AppState>, m: Member, Query(q): Qu
     };
     let cash_seats = "SELECT j.paid_at AS at, coalesce(u.full_name, j.guest_nickname) AS who, mm.title AS what, j.paid_idr AS amount_idr, 'tunai'::text AS note \
          FROM join_requests j JOIN matches mm ON mm.id = j.match_id LEFT JOIN users u ON u.id = j.user_id, b \
-         WHERE j.payment_method = 'cash' AND j.status = 'confirmed' AND j.paid_at >= b.a AND j.paid_at < b.z";
+         WHERE j.payment_method = 'cash' AND j.paid_at >= b.a AND j.paid_at < b.z";
     let body = match q.kind.as_str() {
         // money in is a credit: flip the sign back to positive
         "cash_in" => format!(
@@ -243,7 +244,7 @@ pub async fn finance_details(State(st): State<AppState>, m: Member, Query(q): Qu
         "registration" => format!("{} UNION ALL {cash_seats}", ledger("'match_payment','refund'")),
         "membership" => ledger("'membership'"),
         "donation" => ledger("'donation'"),
-        "court" => "SELECT mm.starts_at AS at, h.full_name AS who, mm.title || ' (' || mm.duration_hours || ' jam x Rp ' || mm.court_cost_per_hour_idr || ')' AS what, \
+        "court" => "SELECT mm.starts_at AS at, h.full_name AS who, mm.title || ' (' || mm.duration_hours || ' jam x Rp ' || replace(to_char(mm.court_cost_per_hour_idr, 'FM999,999,999,999'), ',', '.') || ')' AS what, \
              mm.court_cost_per_hour_idr * mm.duration_hours AS amount_idr, mm.location_name AS note \
              FROM matches mm JOIN users h ON h.id = mm.host_id, b WHERE mm.cancelled_at IS NULL AND mm.starts_at >= b.a AND mm.starts_at < least(b.z, now())"
             .to_string(),
@@ -499,6 +500,12 @@ pub async fn update_settings(State(st): State<AppState>, m: Member, Json(b): Jso
             return Err(invalid("pay_banks", "Maksimal 10 rekening; nama bank wajib, nomor 5 sampai 30 angka"));
         }
     }
+    if b.membership_price_idr.is_some_and(|p| p < 0) {
+        return Err(invalid("membership_price_idr", "Tidak boleh negatif"));
+    }
+    if b.min_topup_idr.is_some_and(|p| p <= 0) {
+        return Err(invalid("min_topup_idr", "Harus lebih dari 0"));
+    }
     if pay {
         let banks = b.pay_banks.as_ref().map(|v| json!(v.iter().map(|x| json!({"bank": x.bank.trim(), "number": x.number.trim()})).collect::<Vec<_>>()));
         sqlx::query(
@@ -513,12 +520,6 @@ pub async fn update_settings(State(st): State<AppState>, m: Member, Json(b): Jso
         .bind(banks)
         .execute(&st.db)
         .await?;
-    }
-    if b.membership_price_idr.is_some_and(|p| p < 0) {
-        return Err(invalid("membership_price_idr", "Tidak boleh negatif"));
-    }
-    if b.min_topup_idr.is_some_and(|p| p <= 0) {
-        return Err(invalid("min_topup_idr", "Harus lebih dari 0"));
     }
     let v: Value = sqlx::query_scalar(
         "UPDATE settings s SET reward_enabled = coalesce($1, reward_enabled), \
